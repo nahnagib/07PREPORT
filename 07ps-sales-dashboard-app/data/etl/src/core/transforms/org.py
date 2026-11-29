@@ -9,7 +9,8 @@ Keys are the frozen codes in the file. Nothing here assigns or reorders keys, so
 whose name sorts first) never changes anyone else's key.
 
 Effective status rule: Left stays Left. Any other salesperson with no team (TeamKey blank) is Inactive -- not a
-salesperson -- whatever the Status column says; otherwise the Status column as written (a blank Status is not Active).
+salesperson -- whatever the Status column says, except an Active Manager or Director of the Org sheet (``role_holders``,
+2026-11-29: they need no home team); otherwise the Status column as written (a blank Status is not Active).
 ``status`` holds the effective status; the sheet values stay in raw_excel_salesperson.
 
 Effective team/channel rule (kept from the legacy pipeline, SalesOrgRepository.load): a salesperson's team and
@@ -157,23 +158,36 @@ def _has_team(team) -> bool:
     return isinstance(team, str) and team.strip() != ""
 
 
-def effective_status(status, team):
-    """Left -> 'Left'; else no team -> 'Inactive'; otherwise the sheet Status as written (None when blank)."""
+def effective_status(status, team, role_holder: bool = False):
+    """Left -> 'Left'; else no team -> 'Inactive' (an Active manager / director stays Active); otherwise the sheet
+    Status as written (None when blank)."""
     if _is_left(status):
         return "Left"
-    if not _has_team(team):
+    if not _has_team(team) and not (role_holder and _is_active(status)):
         return "Inactive"
     return status.strip() if isinstance(status, str) and status.strip() else None
 
 
-def active_without_team(salesperson: pd.DataFrame) -> pd.DataFrame:
-    """Rows whose sheet Status says Active but that have no team (made Inactive by the rule; the sheet needs cleaning)."""
-    mask = [_is_active(s) and not _has_team(t) for s, t in zip(salesperson["Status"], salesperson["TeamKey"])]
+def active_without_team(salesperson: pd.DataFrame, role_holders: frozenset[int] = frozenset()) -> pd.DataFrame:
+    """Rows whose sheet Status says Active but that have no team (made Inactive by the rule; the sheet needs cleaning).
+    A manager or director (``role_holders``) needs no team."""
+    mask = [_is_active(s) and not _has_team(t) and k not in role_holders
+            for k, s, t in zip(salesperson["SalespersonKey"], salesperson["Status"], salesperson["TeamKey"])]
     return salesperson.loc[mask, ["SalespersonKey", "Name"]].reset_index(drop=True)
 
 
-def build_salespeople(salesperson: pd.DataFrame) -> pd.DataFrame:
-    status = [effective_status(s, t) for s, t in zip(salesperson["Status"], salesperson["TeamKey"])]
+def role_holders(org_rows: pd.DataFrame) -> frozenset[int]:
+    """SalespersonKeys that are a Manager or Director on any Org row (raw_excel_org)."""
+    keys = set()
+    for col in ("ManagerKey", "DirectorKey"):
+        if col in org_rows.columns:
+            keys |= {int(v) for v in org_rows[col] if v is not None and not pd.isna(v)}
+    return frozenset(keys)
+
+
+def build_salespeople(salesperson: pd.DataFrame, role_holders: frozenset[int] = frozenset()) -> pd.DataFrame:
+    status = [effective_status(s, t, k in role_holders)
+              for k, s, t in zip(salesperson["SalespersonKey"], salesperson["Status"], salesperson["TeamKey"])]
     active = [_is_active(s) or _is_left(s) for s in status]  # whose team and channel count (a leaver keeps theirs)
     left_month = salesperson["LeftMonth"] if "LeftMonth" in salesperson.columns else pd.Series(None, index=salesperson.index)
     team = salesperson["TeamKey"].map(lambda t: t.strip() if _has_team(t) else None)

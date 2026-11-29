@@ -233,8 +233,9 @@ def build_org_dims(ctx: RunContext) -> TaskResult:
     if unknown_users:
         notify("WARNING", f"SalesTeam.xlsx OdooUsers lists user id(s) that do not exist in Odoo: {unknown_users}")
     channels, segments = org.build_channels(channel), org.build_segments(segment)
-    teams, people = org.build_sales_teams(team, names), org.build_salespeople(sp)
-    stale_active = org.active_without_team(sp)
+    holders = org.role_holders(_read(ctx, "SELECT ManagerKey, DirectorKey FROM raw_excel_org"))
+    teams, people = org.build_sales_teams(team, names), org.build_salespeople(sp, holders)
+    stale_active = org.active_without_team(sp, holders)
     if len(stale_active):
         notify("WARNING", "SalesTeam.xlsx: Status says Active but no team, so treated as Inactive (clean up the sheet): "
                           + ", ".join(f"{k} {n}" for k, n in zip(stale_active["SalespersonKey"], stale_active["Name"])))
