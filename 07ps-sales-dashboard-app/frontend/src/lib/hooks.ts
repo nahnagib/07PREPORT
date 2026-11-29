@@ -56,6 +56,7 @@ import {
   type PeriodTrendPath,
 } from './api';
 import { fetchPeopleOverview, type PeopleOverview } from './salesPeoplePerformance';
+import { fetchSalesHierarchy, type SalesHierarchy } from './salesHierarchy';
 
 interface AsyncState<T> {
   data: T | null;
@@ -312,6 +313,38 @@ export function useSalesPeopleOverview(
     setState((s) => ({ ...s, loading: true, error: null }));
     const isCurrent = latest.begin();
     fetchPeopleOverview(token as string, anchorDate, filters)
+      .then((data) => isCurrent() && setState({ data, loading: false, error: null }))
+      .catch((err) => isCurrent() && setState({ data: null, loading: false, error: err.message ?? 'Failed to load.' }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, dataVersion, token, authError, anchorDate, JSON.stringify(filters)]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return { ...state, retry: makeRetry(token, retryAuth, load) };
+}
+
+/** Salesforce Performance role views (backend's /sales-people-performance/hierarchy, 2026-11-29). Same template as
+ * useSalesPeopleOverview. A failure only hides the role views: the page keeps its Personal figures. */
+export function useSalesHierarchy(
+  token: string | null,
+  anchorDate: string,
+  filters: TachometerFilters,
+  authError: string | null,
+  retryAuth: () => void,
+  enabled = true,
+) {
+  const dataVersion = useDataVersion();
+  const latest = useLatestRequest();
+  const [state, setState] = useState<AsyncState<SalesHierarchy>>({ data: null, loading: true, error: null });
+
+  const load = useCallback(() => {
+    if (!enabled) return;
+    if (authGate(token, authError, setState)) return;
+    setState((s) => ({ ...s, loading: true, error: null }));
+    const isCurrent = latest.begin();
+    fetchSalesHierarchy(token as string, anchorDate, filters)
       .then((data) => isCurrent() && setState({ data, loading: false, error: null }))
       .catch((err) => isCurrent() && setState({ data: null, loading: false, error: err.message ?? 'Failed to load.' }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
