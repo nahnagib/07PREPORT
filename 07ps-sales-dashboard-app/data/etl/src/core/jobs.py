@@ -282,6 +282,12 @@ def build_org_hierarchy(ctx: RunContext) -> TaskResult:
     teams = _read(ctx, "SELECT SalesTeamKey, CompanyKey, SegmentKey FROM dim_sales_team")
     scope = hier.scope_targets(targets, months, teams)
     seller_team = hier.salesperson_team_month(targets)
+    people = _read(ctx, "SELECT SalespersonKey, salesperson, status, left_month FROM dim_salesperson")
+    errors, warnings = hier.hierarchy_checks(periods, months, targets, scope, people, sheet)
+    if errors:
+        raise org.OrgFileError(errors)
+    for check, items in warnings.items():
+        notify("WARNING", f"Sales hierarchy: {check} ({len(items)}): " + "; ".join(map(str, items[:20]))[:2000])
     if org_rows.empty:
         notify("WARNING", "No Sales_Target_Structure.xlsx: the sales hierarchy (team leader / manager / director scopes) is empty")
     with ctx.engine.begin() as conn:
@@ -292,7 +298,7 @@ def build_org_hierarchy(ctx: RunContext) -> TaskResult:
     ytd = summary[summary["YearMonth"].str.startswith(year) & summary["RoleLevel"].ne(hier.ANY_LEVEL)]
     return TaskResult(rows_loaded=sum(c.written for c in sets), details={
         "changed": _changes(*sets), "org_periods": len(periods), "org_months": len(months), "scope_rows": len(scope),
-        "targets_file": sheet is not None,
+        "targets_file": sheet is not None, "warnings": warnings,
         f"scope_{year}": [{"PersonKey": int(k), "RoleLevel": lv, "Scope": round(float(g["Scope"].sum()), 2),
                            "OwnQuota": round(float(g["OwnQuota"].sum()), 2)} for (k, lv), g in ytd.groupby(["PersonKey", "RoleLevel"])]})
 

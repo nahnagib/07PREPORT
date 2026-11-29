@@ -145,3 +145,85 @@ def salesperson_team_month(targets: pd.DataFrame) -> pd.DataFrame:
     g = g.sort_values(["YearMonth", "SalespersonKey", "Target_Revenue", "SalesTeamKey"], ascending=[True, True, False, True])
     out = g.drop_duplicates(["YearMonth", "SalespersonKey"], keep="first")[cols]
     return out.astype({"SalespersonKey": "int64"}).sort_values(cols[:2]).reset_index(drop=True)
+
+
+# -- checks ------------------------------------------------------------------------------------------------------------
+LEVEL_ROWS = {"team leader": "Team Leader", "manager": "Manager", "director": "Director"}  # TargetLevel -> RoleLevel
+TOLERANCE = 1.0  # LYD
+
+
+def level_rows(sheet: pd.DataFrame | None) -> pd.DataFrame:
+    """The hand-entered TargetLevel = Team Leader / Manager / Director rows (validation only, never summed)."""
+    cols = ["YearMonth", "PersonKey", "RoleLevel", "Target_Revenue"]
+    if sheet is None or sheet.empty or "TargetLevel" not in sheet.columns:
+        return pd.DataFrame(columns=cols)
+    level = sheet["TargetLevel"].astype(str).str.strip().str.lower().map(LEVEL_ROWS)
+    t = sheet[level.notna()]
+    out = pd.DataFrame({
+        "YearMonth": [f"{int(y):04d}-{int(m):02d}" for y, m in zip(pd.to_numeric(t["Year"]), pd.to_numeric(t["Month"]))],
+        "PersonKey": [_key(v) for v in t["SalespersonKey"]], "RoleLevel": level[t.index].to_numpy(),
+        "Target_Revenue": pd.to_numeric(t["Target_Revenue"], errors="coerce").fillna(0.0).to_numpy()})
+    return out.groupby(cols[:3], as_index=False)["Target_Revenue"].sum()
+
+
+def hierarchy_checks(periods: pd.DataFrame, months: pd.DataFrame, targets: pd.DataFrame, scope: pd.DataFrame,
+                     people: pd.DataFrame, sheet: pd.DataFrame | None) -> tuple[list[str], dict[str, list]]:
+    """(errors, warnings by check). Errors make the hierarchy ambiguous (the task stops); warnings are listed in the
+    task details and the run log. ``people``: SalespersonKey, salesperson, status, left_month (dim_salesperson)."""
+    errors: list[str] = []
+    warn: dict[str, list] = {}
+    if periods.empty:  # no structure file: no hierarchy to check
+        return errors, warn
+    for r in periods.itertuples():
+        if len(r.ValidFrom) != 7 or len(r.ValidTo) != 7 or r.ValidFrom[4] != "-" or r.ValidTo[4] != "-" or r.ValidFrom > r.ValidTo:
+            errors.append(f"Org {r.SalesTeamKey}: ValidFrom {r.ValidFrom!r} / ValidTo {r.ValidTo!r} must be YYYY-MM with From <= To")
+    for team, g in periods.sort_values("ValidFrom").groupby("SalesTeamKey"):
+        g = g.reset_index(drop=True)
+        for i in range(1, len(g)):
+            if g.loc[i, "ValidFrom"] <= g.loc[i - 1, "ValidTo"]:
+                errors.append(f"Org {team}: periods {g.loc[i-1, 'ValidFrom']}..{g.loc[i-1, 'ValidTo']} and "
+                              f"{g.loc[i, 'ValidFrom']}..{g.loc[i, 'ValidTo']} overlap (a team rolls up to one Director a month)")
+    known = {int(k): (n, s, _year_month(m) or None) for k, n, s, m in
+             zip(people["SalespersonKey"], people["salesperson"], people["status"], people["left_month"])}
+    for r in periods.itertuples():
+        for col, level in ROLE_COLUMNS:
+            k = getattr(r, col)
+            if k is None or pd.isna(k):
+                continue
+            k = int(k)
+            if k not in known:
+                warn.setdefault("role key not in People", []).append(f"{r.SalesTeamKey} {level} {k}")
+            elif known[k][1] == "Left" and known[k][2] and r.ValidTo > known[k][2]:
+                warn.setdefault("a person who left holds a role after LeftMonth", []).append(
+                    f"{k} {known[k][0]}: {level} of {r.SalesTeamKey} until {r.ValidTo} (left {known[k][2]})")
+            elif known[k][1] == "Inactive":
+                warn.setdefault("an Inactive person holds a role", []).append(f"{k} {known[k][0]}: {level} of {r.SalesTeamKey}")
+
+    t = targets[targets["SalesTeamKey"].ne("")]
+    covered = t.merge(months, on=["YearMonth", "SalesTeamKey"], how="left", indicator=True)
+    outside = covered[covered["_merge"].eq("left_only")].groupby(["YearMonth", "SalesTeamKey"])["Target_Revenue"].sum()
+    warn["target team-month without an Org row (outside every scope)"] = [f"{ym} {team}: {v:,.2f}" for (ym, team), v in outside.items()]
+    no_dir = covered[covered["_merge"].eq("both") & covered["DirectorKey"].isna()].groupby(["YearMonth", "SalesTeamKey"])["Target_Revenue"].sum()
+    warn["target team-month without a Director"] = [f"{ym} {team}: {v:,.2f}" for (ym, team), v in no_dir.items()]
+    no_team = targets[targets["SalesTeamKey"].eq("")]
+    warn["Salesperson target row without a SalesTeamKey"] = [f"{r.YearMonth} {r.SalespersonKey}: {r.Target_Revenue:,.2f}" for r in no_team.itertuples()]
+
+    total = targets.groupby("YearMonth")["Target_Revenue"].sum()
+    directors = scope[scope["RoleLevel"].eq("Director")].groupby("YearMonth")["Target_Revenue"].sum()
+    warn["directors' scopes <> sum of the Salesperson rows"] = [
+        f"{ym}: directors {float(directors.get(ym, 0.0)):,.2f}, salespeople {v:,.2f}" for ym, v in total.items()
+        if abs(float(directors.get(ym, 0.0)) - v) >= TOLERANCE]
+
+    computed = scope[scope["RoleLevel"].ne(ANY_LEVEL)].groupby(["YearMonth", "PersonKey", "RoleLevel"])["Target_Revenue"].sum()
+    warn["hand-entered level row <> computed scope"] = [
+        f"{r.YearMonth} {r.RoleLevel} {r.PersonKey}: sheet {r.Target_Revenue:,.2f}, computed "
+        f"{float(computed.get((r.YearMonth, r.PersonKey, r.RoleLevel), 0.0)):,.2f}"
+        for r in level_rows(sheet).itertuples()
+        if abs(float(computed.get((r.YearMonth, r.PersonKey, r.RoleLevel), 0.0)) - r.Target_Revenue) >= TOLERANCE]
+
+    after = [f"{r.YearMonth} {int(r.SalespersonKey)} {known[int(r.SalespersonKey)][0]} (left {known[int(r.SalespersonKey)][2]})"
+             for r in targets.dropna(subset=["SalespersonKey"]).drop_duplicates(["YearMonth", "SalespersonKey"]).itertuples()
+             if int(r.SalespersonKey) in known and known[int(r.SalespersonKey)][1] == "Left" and known[int(r.SalespersonKey)][2]
+             and r.YearMonth > known[int(r.SalespersonKey)][2]]
+    warn["target month after LeftMonth"] = after
+    return errors, {k: v for k, v in warn.items() if v}
