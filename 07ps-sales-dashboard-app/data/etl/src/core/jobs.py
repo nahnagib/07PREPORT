@@ -25,6 +25,7 @@ from core.keys import UNKNOWN
 from core.odoo_raw import RawField, RawOdooSpec, extract_odoo_raw, records_to_frame
 from core.transforms import calendar as cal
 from core.transforms import customer as cust
+from core.transforms import hierarchy as hier
 from core.transforms import org
 from core.transforms import product as prod
 from core.transforms import reference as ref
@@ -259,6 +260,42 @@ def build_org_dims(ctx: RunContext) -> TaskResult:
                                               "active_status_without_team": stale_active["SalespersonKey"].tolist()})
 
 
+def _target_sheet(ctx: RunContext) -> pd.DataFrame | None:
+    """Sheet Targets of sales_targets.xlsx (the admin upload first), None when the file is not there."""
+    from config.input_check import effective_input_path
+
+    path = effective_input_path(ctx.config.input_dir, "sales_targets.xlsx")
+    return pd.read_excel(path, sheet_name="Targets") if path.is_file() else None
+
+
+def build_org_hierarchy(ctx: RunContext) -> TaskResult:
+    """Org periods (SCD2), org_month and the scope targets of every Team Leader / Manager / Director
+    (core.transforms.hierarchy) from raw_excel_org and the Salesperson rows of sales_targets.xlsx. Without a structure
+    file (raw_excel_org empty) the tables are emptied: the dashboard shows Personal views only."""
+    org_rows = _read(ctx, "SELECT * FROM raw_excel_org")
+    sheet = _target_sheet(ctx)
+    targets = hier.salesperson_targets(sheet)
+    periods = hier.team_periods(org_rows)
+    last = max([xl.this_month(), *targets["YearMonth"].tolist()])
+    months = hier.org_month(periods, last)
+    teams = _read(ctx, "SELECT SalesTeamKey, CompanyKey, SegmentKey FROM dim_sales_team")
+    scope = hier.scope_targets(targets, months, teams)
+    seller_team = hier.salesperson_team_month(targets)
+    if org_rows.empty:
+        notify("WARNING", "No Sales_Target_Structure.xlsx: the sales hierarchy (team leader / manager / director scopes) is empty")
+    with ctx.engine.begin() as conn:
+        sets = [replace_changed(conn, "dim_sales_team_period", periods), replace_changed(conn, "fact_org_month", months),
+                replace_changed(conn, "fact_sales_scope_targets", scope), replace_changed(conn, "fact_salesperson_team_month", seller_team)]
+    summary = hier.scope_summary(scope)
+    year = xl.this_month()[:4]
+    ytd = summary[summary["YearMonth"].str.startswith(year) & summary["RoleLevel"].ne(hier.ANY_LEVEL)]
+    return TaskResult(rows_loaded=sum(c.written for c in sets), details={
+        "changed": _changes(*sets), "org_periods": len(periods), "org_months": len(months), "scope_rows": len(scope),
+        "targets_file": sheet is not None,
+        f"scope_{year}": [{"PersonKey": int(k), "RoleLevel": lv, "Scope": round(float(g["Scope"].sum()), 2),
+                           "OwnQuota": round(float(g["OwnQuota"].sum()), 2)} for (k, lv), g in ytd.groupby(["PersonKey", "RoleLevel"])]})
+
+
 def build_customer_dims(ctx: RunContext) -> TaskResult:
     partners = _read(ctx, "SELECT * FROM raw_odoo_res_partner")
     user_map = _read(ctx, "SELECT odoo_user_id, SalespersonKey FROM map_odoo_user_salesperson")
@@ -361,6 +398,10 @@ _ds("dim_customer_company", "core", "sql", "dim_customer_company", "upsert", ("C
     _o("dim_customer_company", "PaymentTermKey", "dim_payment_term", "PaymentTermKey")])
 _ds("dim_product", "core", "sql", "dim_product", "upsert", ("ProductKey",), [_o("dim_product", "CompanyKey", "dim_company", "CompanyKey")])
 _ds("dim_date", "core", "sql", "dim_date", "upsert", ("DateKey",))
+_ds("dim_sales_team_period", "core", "sql", "dim_sales_team_period", "replace", ("SalesTeamKey", "ValidFrom"))
+_ds("fact_org_month", "core", "sql", "fact_org_month", "replace", ("YearMonth", "SalesTeamKey"))
+_ds("fact_sales_scope_targets", "core", "sql", "fact_sales_scope_targets", "replace", ("YearMonth", "PersonKey", "RoleLevel", "SalesTeamKey"))
+_ds("fact_salesperson_team_month", "core", "sql", "fact_salesperson_team_month", "replace", ("YearMonth", "SalespersonKey"))
 _ds("dim_odoo_selection_label", "core", "odoo", "dim_odoo_selection_label", "replace", ("model", "field", "value"), model="fields_get")
 _ds("dim_offday", "core", "sql", "dim_offday", "replace", ("DateKey", "OffDayType", "CompanyKey", "SalesTeamKey"), [
     _o("dim_offday", "DateKey", "dim_date", "DateKey"), _o("dim_offday", "CompanyKey", "dim_company", "CompanyKey"),
@@ -382,6 +423,8 @@ REGISTRY.task(T("build_reference_dims", build_reference_dims,
 REGISTRY.task(T("build_org_dims", build_org_dims,
                 depends_on=("load_org_file", "extract_raw_odoo_res_users", "extract_raw_odoo_crm_team", "build_reference_dims"),
                 datasets=("dim_channel", "dim_segment", "dim_sales_team", "dim_salesperson", "map_odoo_user_salesperson", "map_odoo_team_sales_team")))
+REGISTRY.task(T("build_org_hierarchy", build_org_hierarchy, depends_on=("load_org_file", "build_org_dims"),
+                datasets=("dim_sales_team_period", "fact_org_month", "fact_sales_scope_targets", "fact_salesperson_team_month")))
 REGISTRY.task(T("build_customer_dims", build_customer_dims,
                 depends_on=("extract_raw_odoo_res_partner", "extract_raw_odoo_res_partner_company", "load_blocked_customers_file", "build_org_dims"),
                 datasets=("dim_customer", "map_partner_customer", "dim_customer_company")))
@@ -395,7 +438,8 @@ REGISTRY.task(T("load_selection_labels", load_selection_labels, datasets=("dim_o
 REGISTRY.job(JobSpec(
     "core_dims", DEPARTMENT, mode="full", reuse_within_minutes="config",
     tasks=(*EXTRACT_TASKS, "extract_raw_odoo_res_partner_company", "load_org_file", "load_offdays_file",
-           "load_blocked_customers_file", "build_reference_dims", "build_org_dims", "build_customer_dims", "build_product_dims",
+           "load_blocked_customers_file", "build_reference_dims", "build_org_dims", "build_org_hierarchy", "build_customer_dims",
+           "build_product_dims",
            "build_calendar_dims", "load_selection_labels"),
     description="Shared reference data (Odoo + Excel) -> conformed dimensions and maps.",
 ))
