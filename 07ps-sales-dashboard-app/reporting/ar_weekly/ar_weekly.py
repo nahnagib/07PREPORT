@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from engine import rep_report, team_summary  # noqa: E402
-from extract import extract  # noqa: E402
+from extract import extract, org_sheets  # noqa: E402
 import recipients as rcp  # noqa: E402
 from mailer import send  # noqa: E402
 from odoo_api import OdooClient, OdooError  # noqa: E402
@@ -256,7 +256,7 @@ def make_recipients(s) -> int:
         return 1
     rows = []
     try:
-        x = pd.read_excel(s.sales_team_file, sheet_name=None, dtype=object) if s.sales_team_file else {}
+        x = org_sheets(pd.read_excel(s.sales_team_file, sheet_name=None, dtype=object)) if s.sales_team_file else {}
     except Exception as exc:
         log.warning("Could not read the sales team file (%s): creating an empty recipients file", exc)
         x = {}

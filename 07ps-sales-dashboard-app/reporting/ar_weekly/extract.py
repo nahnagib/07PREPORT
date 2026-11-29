@@ -52,15 +52,37 @@ def _d(v: Any) -> dt.date | None:
     return dt.date.fromisoformat(str(v)[:10])
 
 
+def org_sheets(x: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """The org workbook's sheets with SalesTeam.xlsx's names. Sales_Target_Structure.xlsx (2026-11-29) has People
+    instead of salesperson and Org (one row per team per validity period) instead of salesteam: the team row valid
+    this month, else the team's latest row (the ETL's rule, core.transforms.org.current_org_rows)."""
+    if "People" not in x or "Org" not in x:
+        return x
+    out = dict(x)
+    out["salesperson"] = x["People"]
+    org = x["Org"].dropna(subset=["TeamKey"])
+    ym = lambda v: "" if v is None or (isinstance(v, float) and pd.isna(v)) else (
+        f"{v.year:04d}-{v.month:02d}" if hasattr(v, "year") else str(v).strip()[:7])
+    now = dt.date.today().strftime("%Y-%m")
+    org = org.assign(_from=org["ValidFrom"].map(ym), _to=org["ValidTo"].map(ym).replace("", "9999-12"))
+    picked = []
+    for _, g in org.groupby("TeamKey", sort=False):
+        valid = g[(g["_from"] <= now) & (g["_to"] >= now)]
+        picked.append(valid.index[0] if len(valid) else g.sort_values(["_from", "_to"]).index[-1])
+    out["salesteam"] = org.loc[sorted(picked)].rename(columns={"TeamStatus": "Status"}).drop(columns=["_from", "_to"])
+    return out
+
+
 def load_sales_team_file(path: Path | None) -> dict[str, Any]:
-    """Optional Input/SalesTeam.xlsx (the dashboard's own mapping): team segments and salesperson names."""
+    """Optional org file -- Input/Sales_Target_Structure.xlsx or Input/SalesTeam.xlsx (the dashboard's own mapping):
+    team segments and salesperson names."""
     out: dict[str, Any] = {"team_by_odoo_id": {}, "team": {}, "sp_by_odoo_user": {}, "sp": {}}
     if not path or not path.is_file():
         if path:
             log.warning("Sales team file not found (%s): team/segment exclusions use team names only", path)
         return out
     try:
-        x = pd.read_excel(path, sheet_name=None, dtype=object)
+        x = org_sheets(pd.read_excel(path, sheet_name=None, dtype=object))
     except Exception as exc:  # file open in Excel, etc.
         log.warning("Could not read %s (%s): team/segment exclusions use team names only", path, exc)
         return out

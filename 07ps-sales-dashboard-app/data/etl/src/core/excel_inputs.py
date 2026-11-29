@@ -1,9 +1,16 @@
-"""Excel inputs owned by core: the org file (SalesTeam.xlsx), off days (OffDays.xlsx) and blocked customers
+"""Excel inputs owned by core: the org file, off days (OffDays.xlsx) and blocked customers
 (BlockedCustomers.xlsx). Products come from Odoo only (PRODUCTS.xlsx was retired on 2026-11-03).
 
 Each sheet is validated against its schema (etl_platform.sources.excel) and copied as a whole into its
 raw_excel_* table (replace_all), with the Excel row number and the file's SHA-256, so every dimension row can be
 traced to the exact file and row it came from. The ETL never writes to an input file.
+
+The org file (2026-11-29) is Sales_Target_Structure.xlsx when the input folder (or the admin upload) has it, else
+SalesTeam.xlsx. The structure file holds the same OdooUsers / OdooTeams / channel / segment sheets, People instead of
+salesperson (+ LeftMonth, Notes; Status Active / Inactive / Left) and Org instead of salesteam: one row per team per
+validity period with the team's Team Leader / Manager / Director. raw_excel_sales_team gets the Org row valid this
+month (else the team's latest row), raw_excel_salesperson the People columns it always had, so every dimension built
+from them is unchanged.
 
 Key columns (docs/rename-map.md): SalespersonKey / ChannelKey / SegmentKey / CompanyKey in the org file,
 CompanyKey in OffDays.xlsx, CustomerKey (Odoo commercial partner id) in BlockedCustomers.xlsx.
@@ -18,9 +25,10 @@ import pandas as pd
 
 from etl_platform.load import replace_all
 from etl_platform.runner import RunContext, TaskResult
-from etl_platform.sources.excel import Column, ExcelSource, SheetSchema
+from etl_platform.sources.excel import Column, ExcelSchemaError, ExcelSource, SheetSchema
 
-ORG_FILE = "SalesTeam.xlsx"
+ORG_FILE = "SalesTeam.xlsx"  # the org datasets' file marker (and the fallback file)
+STRUCTURE_FILE = "Sales_Target_Structure.xlsx"
 OFFDAYS_FILE = "OffDays.xlsx"
 BLOCKED_FILE = "BlockedCustomers.xlsx"
 
@@ -30,10 +38,14 @@ SALESPERSON = SheetSchema(
         Column("SalespersonKey", "int", nullable=False, unique=True),
         Column("Name", "str", nullable=False, unique=True, aliases=("Salesperson", "Sales Person", "Employee")),
         Column("TeamKey", "str", aliases=("Team Key", "Team Code")),
-        Column("Status", "str", allowed=("Active", "Inactive", "ACTIVE", "INACTIVE", "active", "inactive")),
+        Column("Status", "str", allowed=("Active", "Inactive", "Left", "ACTIVE", "INACTIVE", "LEFT", "active", "inactive", "left")),
         Column("DistributionChannel", "str", aliases=("Distribution Channel", "Channel")),
         Column("ChannelKey", "int"),
     ),
+)
+PEOPLE = SheetSchema(  # Sales_Target_Structure.xlsx
+    sheet=("People",),
+    columns=SALESPERSON.columns + (Column("LeftMonth", "str", required=False), Column("Notes", "str", required=False)),
 )
 SALES_TEAM = SheetSchema(
     sheet=("salesteam", "Teams", "Sales Team"),
@@ -47,6 +59,25 @@ SALES_TEAM = SheetSchema(
         Column("Segment", "str", aliases=("SalesSegment", "Sales Segment")),
         Column("SegmentKey", "int", nullable=False),
         Column("Status", "str"),
+    ),
+)
+ORG = SheetSchema(  # Sales_Target_Structure.xlsx: one row per team per validity period
+    sheet=("Org",),
+    columns=(
+        Column("TeamKey", "str", nullable=False),
+        Column("TeamName", "str"),
+        Column("Company", "str"),
+        Column("CompanyKey", "int", nullable=False),
+        Column("City", "str"),
+        Column("Territory", "str", required=False),
+        Column("Segment", "str"),
+        Column("SegmentKey", "int", nullable=False),
+        Column("TeamStatus", "str", aliases=("Status",)),
+        Column("TeamLeaderKey", "int", required=False),
+        Column("ManagerKey", "int", required=False),
+        Column("DirectorKey", "int", required=False),
+        Column("ValidFrom", "str", nullable=False),
+        Column("ValidTo", "str", nullable=False),
     ),
 )
 ODOO_USERS = SheetSchema(
@@ -128,8 +159,46 @@ INPUTS = (
 )
 
 
+def org_file(source: ExcelSource) -> str:
+    """The org file a run reads: Sales_Target_Structure.xlsx when present (upload or input folder), else SalesTeam.xlsx."""
+    return STRUCTURE_FILE if source.path(STRUCTURE_FILE).is_file() else ORG_FILE
+
+
+def this_month() -> str:
+    return _dt.date.today().strftime("%Y-%m")
+
+
+def _read_structure(source: ExcelSource, spec: ExcelInput) -> pd.DataFrame:
+    """raw_excel_salesperson / raw_excel_sales_team rows from the structure file's People / Org sheets, in the columns of
+    the SalesTeam.xlsx schemas (the other org sheets have the same names and columns in both files)."""
+    if spec.schema is SALESPERSON:
+        people = source.read(STRUCTURE_FILE, PEOPLE)
+        left = people["Status"].map(lambda v: isinstance(v, str) and v.strip().lower() == "left")
+        no_month = people.loc[left & people["LeftMonth"].isna()]
+        if len(no_month):
+            rows = people.attrs["excel_rows"]
+            raise ExcelSchemaError(source.path(STRUCTURE_FILE), "People",
+                                   [f"row {rows[i]}: Status Left needs a LeftMonth (YYYY-MM)" for i in no_month.index])
+        out = people[[c.name for c in SALESPERSON.columns]].copy()
+        out.attrs["excel_rows"] = people.attrs["excel_rows"]
+        return out
+    if spec.schema is SALES_TEAM:
+        from core.transforms.org import current_org_rows
+
+        org = source.read(STRUCTURE_FILE, ORG)
+        rows = org.attrs["excel_rows"]
+        now = current_org_rows(org, this_month())
+        out = now.rename(columns={"TeamStatus": "Status"})[[c.name for c in SALES_TEAM.columns]].reset_index(drop=True)
+        out.attrs["excel_rows"] = [rows[i] for i in now.index]
+        return out
+    return source.read(STRUCTURE_FILE, spec.schema)
+
+
 def read_input(source: ExcelSource, spec: ExcelInput) -> pd.DataFrame:
-    df = source.read(spec.file, spec.schema)
+    if spec.file == ORG_FILE and org_file(source) == STRUCTURE_FILE:
+        df = _read_structure(source, spec)
+    else:
+        df = source.read(spec.file, spec.schema)
     rows = df.attrs.get("excel_rows", list(range(2, len(df) + 2)))
     df = df.rename(columns=dict(spec.rename))
     df["_excel_row"] = rows
@@ -143,9 +212,10 @@ def load_excel_input(ctx: RunContext, spec: ExcelInput, *, transform=None) -> Ta
     df = read_input(source, spec)
     if transform is not None:
         df = transform(df)
-    df["_file_sha256"] = ExcelSource.file_hash(source.path(spec.file))
+    file = org_file(source) if spec.file == ORG_FILE else spec.file
+    df["_file_sha256"] = ExcelSource.file_hash(source.path(file))
     df["_extracted_at"] = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
     df["_run_id"] = ctx.run_uid
     with ctx.engine.begin() as conn:
         deleted, inserted = replace_all(conn, spec.table, df)
-    return TaskResult(rows_extracted=len(df), rows_loaded=inserted, details={"file": spec.file, "replaced": deleted})
+    return TaskResult(rows_extracted=len(df), rows_loaded=inserted, details={"file": file, "replaced": deleted})

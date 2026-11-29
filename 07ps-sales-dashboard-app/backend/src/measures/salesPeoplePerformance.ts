@@ -37,8 +37,13 @@ export function performanceFigures(actual: number, target: number | null) {
 }
 
 // Keep in sync with the salesperson picker on the Salesforce Performance page.
-function isVacantSalesSeat(name: string) {
-  return /^sale(?:s|rs)[\s._-]*person(?:[\s._#-]*\d+)?$/i.test(name.trim());
+/** Vacant seats of sales_targets.xlsx are SalespersonKey 9001+ (2026-11-29). The name pattern stays for older seats. */
+export const VACANT_SEAT_MIN_KEY = 9001;
+
+export function isVacantSalesSeat(key: number | string | null | undefined, name: string | null | undefined) {
+  const k = Number(key);
+  return (Number.isFinite(k) && k >= VACANT_SEAT_MIN_KEY)
+    || /^sale(?:s|rs)[\s._-]*person(?:[\s._#-]*\d+)?$/i.test(String(name ?? '').trim());
 }
 
 function index(rows: BreakdownRow[]) {
@@ -234,7 +239,7 @@ export async function computeSalesPeoplePerformance(pool: Pool, anchor: Date, fi
   const monthlyIndexes = months.map((m) => index(m.rows));
   const people = [...roster].map(([key, person]) => personRow(Number(key), person.groupLabel, current.get(key), full.get(key),
     prior.get(key), months, monthlyIndexes.map((m) => m.get(key))))
-    .filter((p) => p.status !== 'no_target' && !isVacantSalesSeat(p.name));
+    .filter((p) => p.status !== 'no_target' && !isVacantSalesSeat(p.key, p.name));
   // YTD actual and allocated target per person x company x segment x team, for the contribution pie.
   const kept = new Set(people.map((p) => p.key));
   const contributions = [...allocateAtoms(actualAtoms, targetAtoms, current).values()]
@@ -285,7 +290,7 @@ export async function computeSalesPeoplePerformance(pool: Pool, anchor: Date, fi
       const key = r.groupKey == null ? null : Number(r.groupKey);
       const reason: ReconciliationReason = key == null || !(key > 0) ? 'unassigned'
         : directorKeys.has(key) ? 'director'
-          : isVacantSalesSeat(r.groupLabel) ? 'vacant_seat'
+          : isVacantSalesSeat(key, r.groupLabel) ? 'vacant_seat'
             : r.targetToDate == null || r.targetToDate <= 0 ? 'no_target' : 'other';
       return { key, name: r.groupLabel, reason, actual: r.actual, target: r.targetToDate ?? 0 };
     }).filter((r) => r.actual !== 0 || r.target !== 0);
@@ -379,7 +384,7 @@ export async function computePersonContributions(pool: Pool, anchor: Date, autho
     fetchContributionAtoms(pool, anchor, authorized, 'actual'),
     fetchContributionAtoms(pool, anchor, authorized, 'target'),
   ]);
-  const vacantKeys = new Set(people.filter((p) => isVacantSalesSeat(p.groupLabel)).map((p) => Number(p.groupKey)));
+  const vacantKeys = new Set(people.filter((p) => isVacantSalesSeat(p.groupKey, p.groupLabel)).map((p) => Number(p.groupKey)));
   const atoms = allocateAtoms(actuals, targetWeights, index(people));
   const groups = new Map<string, { level: string; key: string; label: string;
     revenue: number; target: number; totalRevenue: number; totalTarget: number; hasPerson: boolean }>();

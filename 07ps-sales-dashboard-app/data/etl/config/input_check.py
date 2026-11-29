@@ -31,7 +31,8 @@ REQUIRED_INPUT_FILES: tuple[str, ...] = (
 # Loaded on every run, but the pipeline can create an empty template if it is absent (which needs a
 # writable input folder) -- so a problem here is reported as a warning, not a blocker, in preflight.
 # ProductExclusions.xlsx: when absent the Product pages simply get no extra exclusions (no template is created).
-OPTIONAL_INPUT_FILES: tuple[str, ...] = ("BlockedCustomers.xlsx", "ProductExclusions.xlsx")
+# Sales_Target_Structure.xlsx (2026-11-29): the merged org file; when present it is read instead of SalesTeam.xlsx.
+OPTIONAL_INPUT_FILES: tuple[str, ...] = ("BlockedCustomers.xlsx", "ProductExclusions.xlsx", "Sales_Target_Structure.xlsx")
 
 # Input files an admin replaces from the ETL Control Center even where the input folder is mounted read-only
 # (production): the upload is saved in ETL_INPUT_UPLOAD_DIR, a separate writable folder, and every reader takes that

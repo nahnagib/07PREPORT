@@ -1,4 +1,9 @@
-"""Org structure from SalesTeam.xlsx: channels, segments, sales teams, salespeople, Odoo user -> salesperson map.
+"""Org structure from the org file (Sales_Target_Structure.xlsx, or SalesTeam.xlsx until it is retired): channels,
+segments, sales teams, salespeople, Odoo user -> salesperson map.
+
+Sales_Target_Structure.xlsx (2026-11-29) keeps one Org row per team per validity period; the team list is the row
+valid this month, else the team's latest row (current_org_rows). Status there is Active / Inactive / Left: Left (a
+former salesperson, LeftMonth in the file) is not Active, exactly like Inactive, so the dimensions are unchanged.
 
 Keys are the frozen codes in the file. Nothing here assigns or reorders keys, so adding a salesperson (even one
 whose name sorts first) never changes anyone else's key.
@@ -24,7 +29,28 @@ FOLLOWS_SALESPERSON = "SALESPERSON"  # OdooTeams value: the document's team is i
 class OrgFileError(ValueError):
     def __init__(self, problems: list[str]) -> None:
         self.problems = problems
-        super().__init__("SalesTeam.xlsx is inconsistent:\n  - " + "\n  - ".join(problems))
+        super().__init__("The org file is inconsistent:\n  - " + "\n  - ".join(problems))
+
+
+def _year_month(value) -> str:
+    """YYYY-MM from text ("2026-07"), an Excel date or a datetime; '' when blank."""
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return ""
+    if hasattr(value, "year") and hasattr(value, "month"):
+        return f"{value.year:04d}-{value.month:02d}"
+    text = str(value).strip()
+    return f"{text[:4]}-{text[5:7]}" if len(text) >= 7 and text[4] in "-/" else text
+
+
+def current_org_rows(org: pd.DataFrame, as_of: str) -> pd.DataFrame:
+    """One row per TeamKey: the Org row valid in month ``as_of`` (YYYY-MM, ValidFrom <= as_of <= ValidTo), else the
+    team's latest row (latest ValidFrom, then ValidTo). Keeps the sheet order of the rows picked."""
+    frame = org.assign(_from=org["ValidFrom"].map(_year_month), _to=org["ValidTo"].map(_year_month).replace("", "9999-12"))
+    picked = []
+    for _, group in frame.groupby("TeamKey", sort=False):
+        now = group[(group["_from"] <= as_of) & (group["_to"] >= as_of)]
+        picked.append(now.index[0] if len(now) else group.sort_values(["_from", "_to"]).index[-1])
+    return org.loc[sorted(picked)]
 
 
 def _int_objects(series: pd.Series) -> pd.Series:

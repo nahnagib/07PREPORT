@@ -71,7 +71,9 @@ class Settings:
 
     @property
     def sales_team_path(self) -> Path:
-        return effective_input_path(self.input_dir, "SalesTeam.xlsx")
+        # the org file: Sales_Target_Structure.xlsx (2026-11-29) when present, else SalesTeam.xlsx
+        structure = effective_input_path(self.input_dir, "Sales_Target_Structure.xlsx")
+        return structure if structure.is_file() else effective_input_path(self.input_dir, "SalesTeam.xlsx")
 
     @property
     def offdays_path(self) -> Path:

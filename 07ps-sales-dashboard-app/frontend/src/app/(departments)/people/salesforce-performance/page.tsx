@@ -56,6 +56,9 @@ const monthLabel = (month: string) =>
 const varianceColor = (value: number | null) =>
   value == null ? 'var(--ps-color-muted-text)' : value >= 0 ? 'var(--ps-color-success)' : 'var(--ps-color-alert)';
 const headcount = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`;
+// Vacant seats are SalespersonKey 9001+ (2026-11-29) or a "Sales Person N" name (backend isVacantSalesSeat).
+const isVacantSeat = (key: number | string | null | undefined, name: number | string | null | undefined) =>
+  Number(key) >= 9001 || /^sale(?:s|rs)[\s._-]*person(?:[\s._#-]*\d+)?$/i.test(String(name ?? '').trim());
 const peoplePercent = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 1 });
 const axisTick = { fill: 'var(--ps-color-muted-text)', fontSize: 11 };
 
@@ -481,7 +484,7 @@ export default function SalesPeoplePerformancePage() {
           roleLabel={user?.role.label ?? user?.fullName} onLogout={logout} showDateInput={false} />
         <FilterBar {...standardFilterBarProps({ state, options, isSalesperson, refresh: refresh.data })}
           salespersons={options.salespersons?.data?.filter((option) =>
-            !/^sale(?:s|rs)[\s._-]*person(?:[\s._#-]*\d+)?$/i.test(String(option.salesperson_name ?? '').trim())) ?? []}
+            !isVacantSeat(option.salesperson_key, option.salesperson_name)) ?? []}
           showDateRange={false} showSingleDate
           onReset={() => { clearPage(); state.resetFilters(); }}
           isPristine={state.isAtDefaults && !status && !channel && !search && personKey == null} />

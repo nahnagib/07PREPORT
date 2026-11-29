@@ -21,6 +21,7 @@ vi.mock('../../../../../components/FilterProvider', () => ({
     { salesperson_key: 1, salesperson_name: 'Omar' },
     { salesperson_key: 81, salesperson_name: 'Sales Person 2' },
     { salesperson_key: 82, salesperson_name: 'Salers Person 3' },
+    { salesperson_key: 9004, salesperson_name: 'Vacant - TK-EST-BB-S25' },
   ] } }),
   useDataVersion: () => 0,
 }));

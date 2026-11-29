@@ -35,6 +35,7 @@ def _write_workbooks(folder: Path, names=REQUIRED_INPUT_FILES) -> None:
         pd.DataFrame({"x": [1]}).to_excel(folder / name, index=False)
     pd.DataFrame({"x": [1]}).to_excel(folder / "BlockedCustomers.xlsx", index=False)
     pd.DataFrame({"x": [1]}).to_excel(folder / "ProductExclusions.xlsx", index=False)
+    pd.DataFrame({"x": [1]}).to_excel(folder / "Sales_Target_Structure.xlsx", index=False)
 
 
 def _settings(input_dir: Path, output_dir: Path) -> Settings:

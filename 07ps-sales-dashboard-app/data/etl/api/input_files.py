@@ -166,6 +166,29 @@ def _slots() -> dict[str, SlotSpec]:
             must_have_rows=("active_salespersons", "teams"),
         ),
         SlotSpec(
+            # 2026-11-29: the merged org file (people, teams with their Team Leader / Manager / Director per period,
+            # Odoo maps); when present the ETL reads it instead of SalesTeam.xlsx
+            name="Sales_Target_Structure.xlsx",
+            feeds="Dim_Salesperson, Dim_SalesTeam, the Odoo user/team maps and the sales hierarchy (replaces SalesTeam.xlsx)",
+            sheets=(
+                SheetSpec(
+                    label="People sheet",
+                    sheet_candidates=("People",),
+                    required=("SalespersonKey", "Name", "TeamKey", "Status", "DistributionChannel", "ChannelKey"),
+                ),
+                SheetSpec(
+                    label="Org sheet",
+                    sheet_candidates=("Org",),
+                    required=("TeamKey", "TeamName", "Company", "CompanyKey", "City", "Segment", "SegmentKey", "TeamStatus",
+                              "TeamLeaderKey", "ManagerKey", "DirectorKey", "ValidFrom", "ValidTo"),
+                ),
+                SheetSpec(label="OdooUsers sheet", sheet_candidates=("OdooUsers",), required=("odoo_user_id", "SalespersonKey")),
+                SheetSpec(label="OdooTeams sheet", sheet_candidates=("OdooTeams",), required=("odoo_team_id", "SalesTeamKey")),
+            ),
+            dry_parse=_parse_sales_team,
+            must_have_rows=("active_salespersons", "teams"),
+        ),
+        SlotSpec(
             name="OffDays.xlsx",
             feeds="Fact_OffDays",
             sheets=(

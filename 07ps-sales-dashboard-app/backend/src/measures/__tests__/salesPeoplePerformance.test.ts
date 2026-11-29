@@ -1,7 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Pool } from 'mysql2/promise';
 import { computeBreakdown, computeMtdCard, computeYtdCard } from '../tachometer';
-import { computePersonContributions, computeSalesPeoplePerformance, performanceFigures, performanceStatus } from '../salesPeoplePerformance';
+import {
+  computePersonContributions, computeSalesPeoplePerformance, isVacantSalesSeat, performanceFigures, performanceStatus,
+} from '../salesPeoplePerformance';
 vi.mock('../tachometer', () => ({ computeBreakdown: vi.fn(), computeYtdCard: vi.fn(), computeMtdCard: vi.fn() }));
 const row = (key: number | string, actual: number, target: number | null) => ({
   groupKey: key, groupLabel: `Person ${key}`, actual, targetToDate: target,
@@ -122,6 +124,14 @@ it('omits vacant seats from contribution denominators and direct lookups', async
   expect(active.rows).toHaveLength(3);
   expect(active.rows.every((r) => r.totalTarget === 200 && r.targetShare === 0.25)).toBe(true);
   expect((await computePersonContributions(db, anchor, {}, 3)).rows).toEqual([]);
+});
+
+it('treats SalespersonKey 9001+ as a vacant seat whatever its name (2026-11-29)', () => {
+  expect(isVacantSalesSeat(9001, 'Vacant - MJ-WST-BB-S80')).toBe(true);
+  expect(isVacantSalesSeat('9003', 'Someone renamed')).toBe(true);
+  expect(isVacantSalesSeat(82, 'Salers Person 3')).toBe(true);
+  expect(isVacantSalesSeat(34, 'Ibrahim Garguom')).toBe(false);
+  expect(isVacantSalesSeat(null, 'Ibrahim Garguom')).toBe(false);
 });
 
 

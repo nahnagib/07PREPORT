@@ -72,14 +72,17 @@ def test_requires_auth(client, folders):
     assert client.put("/etl/input-files/OffDays.xlsx", data=b"x").status_code == 401
 
 
-def test_lists_the_five_slots_with_expected_structure(client, folders):
+def test_lists_the_six_slots_with_expected_structure(client, folders):
     inputs, _ = folders
     (inputs / "OffDays.xlsx").write_bytes(xlsx({"Sheet1": OFFDAYS}))
     body = client.get("/etl/input-files", headers=AUTH_HEADERS).get_json()
     assert body["input_dir"] == str(inputs.resolve())
     assert [f["name"] for f in body["files"]] == [
         "sales_targets.xlsx", "SalesTeam.xlsx", "OffDays.xlsx", "BlockedCustomers.xlsx", "ProductExclusions.xlsx",
+        "Sales_Target_Structure.xlsx",
     ]  # PRODUCTS.xlsx is retired: products come from Odoo
+    structure = next(f for f in body["files"] if f["name"] == "Sales_Target_Structure.xlsx")
+    assert [x["sheet_names"] for x in structure["sheets"]] == [["People"], ["Org"], ["OdooUsers"], ["OdooTeams"]]
     exclusions = next(f for f in body["files"] if f["name"] == "ProductExclusions.xlsx")
     assert exclusions["required"] is False and [x["sheet_names"] for x in exclusions["sheets"]] == [["Customers"], ["Categories"], ["Products"]]
     offdays = next(f for f in body["files"] if f["name"] == "OffDays.xlsx")
@@ -310,6 +313,13 @@ TARGETS = {
 }
 PEOPLE = {"Name": ["A"], "TeamKey": ["T1"], "Status": ["ACTIVE"], "DistributionChannel": ["Retail"]}
 TEAMS = {"TeamKey": ["T1"], "TeamName": ["Team 1"], "Company": ["Majaal"], "City": ["Tripoli"], "Segment": ["Retail"], "Status": ["ACTIVE"]}
+S_PEOPLE = {"SalespersonKey": [1], "Name": ["A"], "TeamKey": ["T1"], "Status": ["Active"], "LeftMonth": [None],
+            "DistributionChannel": ["Retail"], "ChannelKey": [3]}
+S_ORG = {"TeamKey": ["T1"], "TeamName": ["Team 1"], "Company": ["Majaal"], "CompanyKey": [2], "City": ["Tripoli"],
+         "Segment": ["B2C"], "SegmentKey": [2], "TeamStatus": ["Active"], "TeamLeaderKey": [None], "ManagerKey": [None],
+         "DirectorKey": [1], "ValidFrom": ["2025-01"], "ValidTo": ["9999-12"]}
+S_USERS = {"odoo_user_id": [7], "SalespersonKey": [1]}
+S_TEAMS = {"odoo_team_id": [9], "SalesTeamKey": ["T1"]}
 BLOCKED = {"CustomerID": ["C1"], "CustomerName": ["X"], "IsBlocked": ["Yes"], "BlockedDate": ["01/01/2026"],
            "UnblockedDate": [None], "BlockedReason": ["overdue"], "Notes": [None]}
 
@@ -333,6 +343,12 @@ FILE_CASES = {
         lambda: xlsx({"salesperson": PEOPLE, "salesteam": TEAMS}),
         lambda: xlsx({"salesperson": dict(PEOPLE, Name=["B"]), "salesteam": TEAMS}),
         lambda: xlsx({"salesperson": PEOPLE, "salesteam": _drop(TEAMS, "Segment")}), "Segment",
+    ),
+    "Sales_Target_Structure.xlsx": (
+        lambda: xlsx({"People": S_PEOPLE, "Org": S_ORG, "OdooUsers": S_USERS, "OdooTeams": S_TEAMS}),
+        lambda: xlsx({"People": dict(S_PEOPLE, Name=["B"]), "Org": S_ORG, "OdooUsers": S_USERS, "OdooTeams": S_TEAMS}),
+        lambda: xlsx({"People": S_PEOPLE, "Org": _drop(S_ORG, "DirectorKey"), "OdooUsers": S_USERS, "OdooTeams": S_TEAMS}),
+        "DirectorKey",
     ),
     "OffDays.xlsx": (
         lambda: xlsx({"Sheet1": OFFDAYS}), lambda: xlsx({"Sheet1": dict(OFFDAYS, HolidayName=["X", "Y"])}),
@@ -464,7 +480,7 @@ def _settings_path(name: str):
     settings = Settings.from_env()
     return {
         "sales_targets.xlsx": settings.targets_path, "SalesTeam.xlsx": settings.sales_team_path,
-        "OffDays.xlsx": settings.offdays_path, "BlockedCustomers.xlsx": settings.blocked_customers_path,
+        "Sales_Target_Structure.xlsx": settings.sales_team_path, "OffDays.xlsx": settings.offdays_path, "BlockedCustomers.xlsx": settings.blocked_customers_path,
         "ProductExclusions.xlsx": settings.product_exclusions_path,
     }[name]
 

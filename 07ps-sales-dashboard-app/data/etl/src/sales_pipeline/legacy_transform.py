@@ -465,11 +465,20 @@ class SalesOrgRepository:
     def load(self, path: PathLike) -> SalesOrgMaps:
         workbook = ExcelFile(Path(path))
         people_sheet = self._pick_sheet(workbook, PEOPLE_SHEET_CANDIDATES)
-        team_sheet = self._pick_sheet(workbook, TEAMS_SHEET_CANDIDATES)
+        # Sales_Target_Structure.xlsx (2026-11-29): sheet Org, one row per team per validity period -> the row valid
+        # this month (core.transforms.org.current_org_rows, as raw_excel_sales_team), its TeamStatus as Status
+        is_structure = any(name.lower() == "org" for name in workbook.sheet_names)
+        team_sheet = self._pick_sheet(workbook, ["Org"] if is_structure else TEAMS_SHEET_CANDIDATES)
         self.logger.info(f"Using sheets -> People: '{people_sheet}', Teams: '{team_sheet}'")
 
         people = pd.read_excel(workbook, sheet_name=people_sheet)
         teams = pd.read_excel(workbook, sheet_name=team_sheet)
+        if is_structure:
+            from core.transforms.org import current_org_rows
+
+            teams = teams.dropna(subset=["TeamKey"])
+            teams = current_org_rows(teams, dt.date.today().strftime("%Y-%m")).rename(columns={"TeamStatus": "Status"})
+            teams = teams.drop(columns=[c for c in teams.columns if str(c).startswith("_")]).reset_index(drop=True)
 
         people = DataFrameUtils.clean_object_columns(people)
         teams = DataFrameUtils.clean_object_columns(teams)
@@ -488,6 +497,9 @@ class SalesOrgRepository:
                 people_active["Status"].astype(str).str.upper().eq("ACTIVE")
             ].copy()
 
+        # a person with no team has no team mapping (a blank cell used to become the text 'nan'; since 2026-11-29 an
+        # Active director or manager may have no home team)
+        people_active = people_active[people_active["TeamKey"].notna() & people_active["TeamKey"].astype(str).str.strip().ne("")].copy()
         people_active["TeamKey"] = people_active["TeamKey"].astype(str)
         teams["TeamKey"] = teams["TeamKey"].astype(str)
 
