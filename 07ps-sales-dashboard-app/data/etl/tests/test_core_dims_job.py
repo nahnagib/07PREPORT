@@ -28,6 +28,7 @@ def core(platform_engine, platform_config, tmp_path):
     apply_migration_sqlite(platform_engine, "0030_core_team_map.sql")
     apply_migration_sqlite(platform_engine, "0032_core_odoo_labels.sql")
     apply_migration_sqlite(platform_engine, "0064_product_odoo_source_of_truth.sql")
+    apply_migration_sqlite(platform_engine, "0083_sales_hierarchy.sql")
     load_definitions()
     inputs = write_inputs(tmp_path / "inputs")
     config = replace(platform_config, input_dir=inputs)

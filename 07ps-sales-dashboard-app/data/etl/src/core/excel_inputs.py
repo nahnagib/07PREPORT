@@ -9,8 +9,9 @@ The org file (2026-11-29) is Sales_Target_Structure.xlsx when the input folder (
 SalesTeam.xlsx. The structure file holds the same OdooUsers / OdooTeams / channel / segment sheets, People instead of
 salesperson (+ LeftMonth, Notes; Status Active / Inactive / Left) and Org instead of salesteam: one row per team per
 validity period with the team's Team Leader / Manager / Director. raw_excel_sales_team gets the Org row valid this
-month (else the team's latest row), raw_excel_salesperson the People columns it always had, so every dimension built
-from them is unchanged.
+month (else the team's latest row), raw_excel_salesperson the People columns it always had plus LeftMonth, and
+raw_excel_org every Org row (the hierarchy: core.transforms.hierarchy). With SalesTeam.xlsx raw_excel_org is empty and
+LeftMonth blank.
 
 Key columns (docs/rename-map.md): SalespersonKey / ChannelKey / SegmentKey / CompanyKey in the org file,
 CompanyKey in OffDays.xlsx, CustomerKey (Odoo commercial partner id) in BlockedCustomers.xlsx.
@@ -154,6 +155,7 @@ INPUTS = (
     ExcelInput("raw_excel_odoo_teams", ORG_FILE, ODOO_TEAMS, "raw_excel_odoo_teams"),
     ExcelInput("raw_excel_channel", ORG_FILE, CHANNEL, "raw_excel_channel"),
     ExcelInput("raw_excel_segment", ORG_FILE, SEGMENT, "raw_excel_segment"),
+    ExcelInput("raw_excel_org", ORG_FILE, ORG, "raw_excel_org"),
     ExcelInput("raw_excel_offdays", OFFDAYS_FILE, OFFDAYS, "raw_excel_offdays", row_is_key=True),
     ExcelInput("raw_excel_blocked_customers", BLOCKED_FILE, BLOCKED, "raw_excel_blocked_customers", row_is_key=True),
 )
@@ -168,9 +170,25 @@ def this_month() -> str:
     return _dt.date.today().strftime("%Y-%m")
 
 
+def year_month_text(value) -> str | None:
+    """YYYY-MM from text ("2026-07", "2026-07-01 00:00:00") or an Excel date; None when blank."""
+    from core.transforms.org import _year_month
+
+    text = _year_month(value)
+    return text or None
+
+
 def _read_structure(source: ExcelSource, spec: ExcelInput) -> pd.DataFrame:
     """raw_excel_salesperson / raw_excel_sales_team rows from the structure file's People / Org sheets, in the columns of
-    the SalesTeam.xlsx schemas (the other org sheets have the same names and columns in both files)."""
+    the SalesTeam.xlsx schemas (+ LeftMonth), and raw_excel_org (every Org row). The other org sheets have the same names
+    and columns in both files."""
+    if spec.schema is ORG:
+        org = source.read(STRUCTURE_FILE, ORG)
+        out = org[[c.name for c in ORG.columns]].copy()
+        out["ValidFrom"] = out["ValidFrom"].map(year_month_text)
+        out["ValidTo"] = out["ValidTo"].map(year_month_text).fillna("9999-12")
+        out.attrs["excel_rows"] = org.attrs["excel_rows"]
+        return out
     if spec.schema is SALESPERSON:
         people = source.read(STRUCTURE_FILE, PEOPLE)
         left = people["Status"].map(lambda v: isinstance(v, str) and v.strip().lower() == "left")
@@ -180,6 +198,7 @@ def _read_structure(source: ExcelSource, spec: ExcelInput) -> pd.DataFrame:
             raise ExcelSchemaError(source.path(STRUCTURE_FILE), "People",
                                    [f"row {rows[i]}: Status Left needs a LeftMonth (YYYY-MM)" for i in no_month.index])
         out = people[[c.name for c in SALESPERSON.columns]].copy()
+        out["LeftMonth"] = people["LeftMonth"].map(year_month_text)
         out.attrs["excel_rows"] = people.attrs["excel_rows"]
         return out
     if spec.schema is SALES_TEAM:
@@ -197,6 +216,8 @@ def _read_structure(source: ExcelSource, spec: ExcelInput) -> pd.DataFrame:
 def read_input(source: ExcelSource, spec: ExcelInput) -> pd.DataFrame:
     if spec.file == ORG_FILE and org_file(source) == STRUCTURE_FILE:
         df = _read_structure(source, spec)
+    elif spec.schema is ORG:  # SalesTeam.xlsx has no Org sheet: no hierarchy
+        df = pd.DataFrame(columns=[c.name for c in ORG.columns])
     else:
         df = source.read(spec.file, spec.schema)
     rows = df.attrs.get("excel_rows", list(range(2, len(df) + 2)))

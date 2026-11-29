@@ -79,17 +79,18 @@ def test_structure_file_is_preferred_and_fills_the_salesteam_raw_tables(tmp_path
     assert team["TeamKey"].tolist() == ["TK-WST-BB", "TK-EST-BB", "BMH-ALL-02", "TK-BEN-BC-05"]
     assert team.set_index("TeamKey").loc["TK-WST-BB", ["TeamName", "Status", "_excel_row"]].tolist() == ["مبيعات طرابلس B2B", "Active", 3]
     people = xl.read_input(source, _spec("raw_excel_salesperson"))
-    assert list(people.columns) == [c.name for c in xl.SALESPERSON.columns] + ["_excel_row"]
+    assert list(people.columns) == [c.name for c in xl.SALESPERSON.columns] + ["LeftMonth", "_excel_row"]
+    assert people.set_index("SalespersonKey").loc[25, "LeftMonth"] == "2026-08"
     assert people.set_index("SalespersonKey").loc[9002, "TeamKey"] == "TK-BEN-BC-05"  # the tab is stripped
     assert xl.read_input(source, _spec("raw_excel_odoo_users"))["SalespersonKey"].tolist() == [34, 54]
 
 
-def test_left_is_not_active_and_needs_a_left_month(tmp_path):
+def test_left_keeps_team_and_channel_and_needs_a_left_month(tmp_path):
     _write(tmp_path)
     people = xl.read_input(ExcelSource(tmp_path), _spec("raw_excel_salesperson"))
     dim = org.build_salespeople(org.normalize_org(people, ORG.rename(columns={"TeamStatus": "Status"}), OTHER["OdooUsers"],
                                                   OTHER["channel"], OTHER["segment"])[0]).set_index("SalespersonKey")
-    assert dim.loc[25, ["status", "SalesTeamKey", "ChannelKey"]].tolist() == ["Left", "-1", -1]
+    assert dim.loc[25, ["status", "SalesTeamKey", "ChannelKey", "left_month"]].tolist() == ["Left", "TK-EST-BB", 4, "2026-08"]
     assert dim.loc[34, ["status", "SalesTeamKey"]].tolist() == ["Active", "TK-WST-BB"]
     assert dim.loc[11, "SalesTeamKey"] == "-1"  # Inactive: never a person's team
     _write(tmp_path, people=PEOPLE.assign(LeftMonth=None))
@@ -103,5 +104,6 @@ def test_legacy_reader_uses_the_current_org_row_and_skips_people_without_a_team(
     assert maps.teamkey_to_meta["TK-WST-BB"]["team_name"] == "مبيعات طرابلس B2B"
     assert maps.teamkey_to_meta["TK-WST-BB"]["status"] == "Active"
     assert "Mustapha Shaddad" not in maps.person_to_teamkey  # Active director without a home team
-    assert "Firas Alshami" not in maps.person_to_teamkey  # Left
+    assert maps.person_to_teamkey["Firas Alshami"] == "TK-EST-BB"  # Left keeps the last team (past documents)
+    assert "Firas Alshami" not in set(maps.people_active["Salesperson"])  # but is not a current person
     assert maps.person_to_teamkey["Ibrahim Garguom"] == "TK-WST-BB"

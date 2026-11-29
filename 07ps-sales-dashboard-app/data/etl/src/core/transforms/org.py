@@ -2,19 +2,21 @@
 segments, sales teams, salespeople, Odoo user -> salesperson map.
 
 Sales_Target_Structure.xlsx (2026-11-29) keeps one Org row per team per validity period; the team list is the row
-valid this month, else the team's latest row (current_org_rows). Status there is Active / Inactive / Left: Left (a
-former salesperson, LeftMonth in the file) is not Active, exactly like Inactive, so the dimensions are unchanged.
+valid this month, else the team's latest row (current_org_rows). Status there is Active / Inactive / Left: Left is a
+former salesperson (LeftMonth in the file, the last month worked).
 
 Keys are the frozen codes in the file. Nothing here assigns or reorders keys, so adding a salesperson (even one
 whose name sorts first) never changes anyone else's key.
 
-Effective status rule: a salesperson with no team (TeamKey blank) is Inactive -- a former salesperson -- whatever
-the Status column says. Otherwise the Status column as written (a blank Status is not Active). ``status`` holds the
-effective status; the sheet values stay in raw_excel_salesperson.
+Effective status rule: Left stays Left. Any other salesperson with no team (TeamKey blank) is Inactive -- not a
+salesperson -- whatever the Status column says; otherwise the Status column as written (a blank Status is not Active).
+``status`` holds the effective status; the sheet values stay in raw_excel_salesperson.
 
 Effective team/channel rule (kept from the legacy pipeline, SalesOrgRepository.load): a salesperson's team and
-channel count only while the effective status is Active; otherwise the effective SalesTeamKey is '-1' (Unknown
-team) and ChannelKey -1. The sheet team is kept in ``assigned_team_key``.
+channel count while the effective status is Active -- or Left (2026-11-29): a leaver keeps their last team and channel,
+so their past Odoo documents still roll up to that team; ``left_month`` says when they stopped. Inactive: the effective
+SalesTeamKey is '-1' (Unknown team, the "outside any team" line) and ChannelKey -1. The sheet team is kept in
+``assigned_team_key``.
 """
 
 from __future__ import annotations
@@ -70,6 +72,10 @@ def normalize_org(salesperson, team, users, channel, segment):
 
 def _is_active(status) -> bool:
     return isinstance(status, str) and status.strip().upper() == "ACTIVE"
+
+
+def _is_left(status) -> bool:
+    return isinstance(status, str) and status.strip().upper() == "LEFT"
 
 
 def validate_org(salesperson: pd.DataFrame, team: pd.DataFrame, users: pd.DataFrame, channel: pd.DataFrame,
@@ -152,7 +158,9 @@ def _has_team(team) -> bool:
 
 
 def effective_status(status, team):
-    """No team -> 'Inactive' (a former salesperson); otherwise the sheet Status as written (None when blank)."""
+    """Left -> 'Left'; else no team -> 'Inactive'; otherwise the sheet Status as written (None when blank)."""
+    if _is_left(status):
+        return "Left"
     if not _has_team(team):
         return "Inactive"
     return status.strip() if isinstance(status, str) and status.strip() else None
@@ -166,7 +174,8 @@ def active_without_team(salesperson: pd.DataFrame) -> pd.DataFrame:
 
 def build_salespeople(salesperson: pd.DataFrame) -> pd.DataFrame:
     status = [effective_status(s, t) for s, t in zip(salesperson["Status"], salesperson["TeamKey"])]
-    active = [_is_active(s) for s in status]
+    active = [_is_active(s) or _is_left(s) for s in status]  # whose team and channel count (a leaver keeps theirs)
+    left_month = salesperson["LeftMonth"] if "LeftMonth" in salesperson.columns else pd.Series(None, index=salesperson.index)
     team = salesperson["TeamKey"].map(lambda t: t.strip() if _has_team(t) else None)
     channel_key = salesperson["ChannelKey"].map(lambda v: UNKNOWN if v is None or pd.isna(v) else int(v))
     out = pd.DataFrame({
@@ -180,6 +189,7 @@ def build_salespeople(salesperson: pd.DataFrame) -> pd.DataFrame:
         ],
         "assigned_team_key": team,
         "status": status,
+        "left_month": [(_year_month(m) or None) if _is_left(s) else None for s, m in zip(status, left_month)],
     })
     return out.reset_index(drop=True)
 

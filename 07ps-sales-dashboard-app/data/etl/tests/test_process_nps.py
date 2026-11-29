@@ -313,7 +313,7 @@ SYNC = [{"source": "odoo", "last_successful_sync": _dt.datetime.now(_dt.timezone
 def npsjob(platform_engine, platform_config, tmp_path, monkeypatch):
     for m in ("0029_core_dimensions.sql", "0030_core_team_map.sql", "0031_sales_mart.sql", "0032_core_odoo_labels.sql", "0046_process_nps.sql",
               "0049_process_nps_reach.sql", "0050_process_nps_reach_state.sql", "0051_process_nps_reach_live.sql", "0053_process_nps_picking.sql",
-              "0064_product_odoo_source_of_truth.sql"):
+              "0064_product_odoo_source_of_truth.sql", "0083_sales_hierarchy.sql"):
         apply_migration_sqlite(platform_engine, m)
     with platform_engine.begin() as conn:
         conn.execute(text("INSERT INTO dim_sales_order (SalesOrderKey, order_number, CompanyKey, CustomerKey) VALUES (4000, 'S001', 1, 100)"))

@@ -491,25 +491,25 @@ class SalesOrgRepository:
         if "DistributionChannel" not in people.columns:
             people["DistributionChannel"] = pd.NA
 
-        people_active = people.copy()
-        if "Status" in people_active.columns:
-            people_active = people_active[
-                people_active["Status"].astype(str).str.upper().eq("ACTIVE")
-            ].copy()
-
         # a person with no team has no team mapping (a blank cell used to become the text 'nan'; since 2026-11-29 an
         # Active director or manager may have no home team)
-        people_active = people_active[people_active["TeamKey"].notna() & people_active["TeamKey"].astype(str).str.strip().ne("")].copy()
-        people_active["TeamKey"] = people_active["TeamKey"].astype(str)
+        people_mapped = people[people["TeamKey"].notna() & people["TeamKey"].astype(str).str.strip().ne("")].copy()
+        if "Status" in people_mapped.columns:
+            # Active, and Left (2026-11-29): a leaver keeps their last team and channel for their past documents
+            people_mapped = people_mapped[people_mapped["Status"].astype(str).str.upper().isin(["ACTIVE", "LEFT"])].copy()
+        people_mapped["TeamKey"] = people_mapped["TeamKey"].astype(str)
+        people_active = people_mapped
+        if "Status" in people_active.columns:
+            people_active = people_active[people_active["Status"].astype(str).str.upper().eq("ACTIVE")].copy()
         teams["TeamKey"] = teams["TeamKey"].astype(str)
 
         person_to_teamkey = (
-            people_active.dropna(subset=["Salesperson", "TeamKey"])
+            people_mapped.dropna(subset=["Salesperson", "TeamKey"])
             .set_index("Salesperson")["TeamKey"]
             .to_dict()
         )
         person_to_channel = (
-            people_active.dropna(subset=["Salesperson"])
+            people_mapped.dropna(subset=["Salesperson"])
             .set_index("Salesperson")["DistributionChannel"]
             .to_dict()
         )
