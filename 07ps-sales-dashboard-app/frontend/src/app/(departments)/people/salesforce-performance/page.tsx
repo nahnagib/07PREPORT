@@ -32,7 +32,7 @@ import { ValidationStatusBar } from '../../../../components/ValidationStatusBar'
 import { standardFilterBarProps } from '../../../../components/standardFilterBarProps';
 import { useAuth } from '../../../../lib/AuthProvider';
 import { formatCompactCurrency, formatCurrency, formatPercent, formatSignedPercent, formatTimestamp } from '../../../../lib/format';
-import { useRefreshStatus, useSalesPeopleOverview } from '../../../../lib/hooks';
+import { useRefreshStatus, useSalesHierarchy, useSalesPeopleOverview } from '../../../../lib/hooks';
 import { CATEGORICAL_8 } from '../../../../lib/marcom/palette';
 import {
   CONTRIBUTION_LEVEL_LABEL, STATUS_COLOR, STATUS_ORDER, benchmarkMet, contributionSlices, filterPeople,
@@ -41,7 +41,12 @@ import {
   type DirectorChannel, type DrillStep, type PeopleReconciliation, type PeopleStatus,
   type PeopleStatusDefinition, type SalesPersonPerformance, type TotalFigures,
 } from '../../../../lib/salesPeoplePerformance';
+import {
+  breadcrumb, effectiveView, levelView, matchesRoleSearch, parsePerson, parseView, roleOf, scopePersonKeys, viewOptions,
+  visibleMembers, type Crumb, type HierarchyView, type RoleLevel,
+} from '../../../../lib/salesHierarchy';
 import { DataQualityRow } from '../../../../components/DataQualityRow';
+import { HierarchyNav, RoleBadge, RoleHeader, RoleScope } from './RoleViews';
 import { vh, type VisualHelpId } from '../../../../lib/visualHelp';
 import styles from './page.module.css';
 
@@ -300,7 +305,11 @@ export default function SalesPeoplePerformancePage() {
   const [hiddenLines, setHiddenLines] = useState<ReadonlySet<PeopleStatus>>(new Set());
   const [drill, setDrill] = useState<DrillStep[]>([]);
   const [downloading, setDownloading] = useState<string | null>(null);
-  useEffect(() => { setPersonKey(null); setMixMonth(''); setDrill([]); }, [anchorDate, filterKey]);
+  // Role views (2026-11-29): ?person=34&view=manager (Personal | As Team Leader | As Manager | As Director), ?team= a team.
+  const hierarchy = useSalesHierarchy(token, anchorDate, requestFilters, authError, retryAuth, canView('sales_people_performance'));
+  const [viewParam, setViewParam] = useState<HierarchyView | null>(null);
+  const [teamKey, setTeamKey] = useState<string | null>(null);
+  useEffect(() => { setPersonKey(null); setMixMonth(''); setDrill([]); setViewParam(null); setTeamKey(null); }, [anchorDate, filterKey]);
   // The Team tiers filter is in the URL (?tier=top_performer ...), so a refresh or a shared link keeps it (2026-11-15).
   useEffect(() => {
     try {
@@ -308,6 +317,9 @@ export default function SalesPeoplePerformancePage() {
       const tier = query.get('tier');
       if (tier && (STATUS_ORDER as readonly string[]).includes(tier)) setStatus(tier as PeopleStatus);
       setChannel(parseChannel(query.get('channel')));
+      setPersonKey(parsePerson(query.get('person')));
+      setViewParam(parseView(query.get('view')));
+      setTeamKey(query.get('team') || null);
     } catch {
       /* no URL: everyone */
     }
@@ -319,11 +331,17 @@ export default function SalesPeoplePerformancePage() {
       else url.searchParams.delete('tier');
       if (channel) url.searchParams.set('channel', channel);
       else url.searchParams.delete('channel');
+      if (personKey != null) url.searchParams.set('person', String(personKey));
+      else url.searchParams.delete('person');
+      if (personKey != null && viewParam) url.searchParams.set('view', viewParam);
+      else url.searchParams.delete('view');
+      if (teamKey && personKey == null) url.searchParams.set('team', teamKey);
+      else url.searchParams.delete('team');
       if (url.href !== window.location.href) window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
     } catch {
       /* the filter still applies */
     }
-  }, [status, channel]);
+  }, [status, channel, personKey, viewParam, teamKey]);
   // Selecting a person opens the donut on their team's members; clearing the selection goes back to the top level.
   const atoms = overview.data?.contributions;
   useEffect(() => {
@@ -331,24 +349,58 @@ export default function SalesPeoplePerformancePage() {
   }, [personKey, atoms]);
 
   // The API only returns people with a positive YTD target, so every count, share and total below is theirs alone.
-  const people = overview.data?.people ?? [];
+  const allPeople = overview.data?.people ?? [];
+  // The person on screen: a picked person, else a single Salesperson filter. A role holder opens on their role view.
+  const filterPerson = effectiveFilters.salespersonKeys?.length === 1 ? effectiveFilters.salespersonKeys[0] : null;
+  const subjectKey = personKey ?? filterPerson;
+  const role = roleOf(hierarchy.data, subjectKey);
+  const view = effectiveView(role, viewParam);
+  const roleLevel = levelView(role, view);
+  const teamFocus = !roleLevel && personKey == null && teamKey
+    ? hierarchy.data?.roles.flatMap((r) => r.any.teams).find((t) => t.teamKey === teamKey) ?? null : null;
+  // Team tiers, Top people and everything below count only the people in the selected scope (role view or team).
+  const scopeKeys = roleLevel ? scopePersonKeys(roleLevel, anchorDate)
+    : teamFocus ? new Set(visibleMembers(teamFocus, anchorDate).map((m) => m.key)) : null;
+  const people = scopeKeys ? allPeople.filter((p) => scopeKeys.has(p.key)) : allPeople;
+  const roleOfPerson = (key: number) => roleOf(hierarchy.data, key);
   const definitions = STATUS_ORDER.map((key) => overview.data?.statuses.find((d) => d.key === key))
     .filter((d): d is PeopleStatusDefinition => d != null);
   const label = (key: PeopleStatus) => definitions.find((d) => d.key === key)?.label ?? key;
-  const searched = filterPeople(people, null, null, search);
+  // Search by name, or by role ("manager", "director").
+  const searched = people.filter((p) => filterPeople([p], null, null, search).length > 0 || matchesRoleSearch(roleOfPerson(p.key), search));
   const names = filterPeople(searched, status);
-  const selected = people.find((p) => p.key === personKey) ?? null;
+  const selected = roleLevel ? null : allPeople.find((p) => p.key === personKey) ?? null;
   const cohort = selected ? [selected] : names;
   const cohortKeys = new Set(cohort.map((p) => p.key));
   const months = people[0]?.months.map((m) => m.month) ?? [];
   const mixPeriod = months.includes(mixMonth) ? mixMonth : YTD;
   const mixPeriodLabel = mixPeriod === YTD ? `YTD 1 Jan – ${anchorDate}` : monthLabel(mixPeriod);
 
-  const chooseStatus = (next: PeopleStatus | null) => { setStatus(next); setPersonKey(null); };
-  const choosePerson = (key: number) => setPersonKey((current) => (current === key ? null : key));
-  const clearPage = () => { setStatus(null); setChannel(null); setSearch(''); setPersonKey(null); setDrill([]); };
+  const chooseStatus = (next: PeopleStatus | null) => { setStatus(next); setPersonKey(null); setTeamKey(null); };
+  const choosePerson = (key: number) => {
+    setPersonKey((current) => (current === key ? null : key)); setViewParam(null); setTeamKey(null);
+  };
+  /** Open a person in a given view (the hierarchy breadcrumb and the team breakdown); null = their default view. */
+  const openPerson = (key: number, next: HierarchyView | null) => { setPersonKey(key); setViewParam(next); setTeamKey(null); setStatus(null); };
+  const openTeam = (key: string) => { setPersonKey(null); setViewParam(null); setTeamKey(key); setStatus(null); };
+  const clearPage = () => {
+    setStatus(null); setChannel(null); setSearch(''); setPersonKey(null); setDrill([]); setViewParam(null); setTeamKey(null);
+  };
+  const pickCrumb = (c: Crumb | null) => {
+    if (!c) { setPersonKey(null); setViewParam(null); setTeamKey(null); return; }
+    if (c.kind === 'Team' && c.teamKey) openTeam(c.teamKey);
+    else if (c.kind === 'Salesperson' && c.personKey != null) openPerson(c.personKey, 'personal');
+    else if (c.personKey != null) openPerson(c.personKey, c.kind === 'Director' ? 'director' : c.kind === 'Manager' ? 'manager' : 'team_leader');
+  };
+  const subjectName = subjectKey == null ? null : allPeople.find((p) => p.key === subjectKey)?.name ?? role?.name ?? `Salesperson ${subjectKey}`;
+  const crumbs = breadcrumb(hierarchy.data, {
+    personKey: roleLevel ? role?.key : null, level: roleLevel ? (roleLevel.level as RoleLevel) : null,
+    teamKey: teamFocus?.teamKey ?? null,
+    salesperson: !roleLevel && subjectKey != null && subjectName ? { key: subjectKey, name: subjectName } : null,
+  });
   const chooseChannel = (next: DirectorChannel | null) => { setChannel(next); setPersonKey(null); setDrill([]); };
-  const company = overview.data?.company;
+  // A scope (role view or team) is its people, not the company total.
+  const company = scopeKeys ? undefined : overview.data?.company;
   // director seats nobody holds: named in the Team tiers "?" (not a person card)
   const vacancies = overview.data?.directorVacancies ?? [];
   const reconciliation = overview.data?.reconciliation ?? null;
@@ -358,6 +410,8 @@ export default function SalesPeoplePerformancePage() {
   const pulse = selected ? teamPulse([selected], monthsElapsed)
     : status || !company ? teamPulse(tierPeople, monthsElapsed) : totalPulse(company, monthsElapsed);
   const pulseTitle = selected ? `Pulse · ${selected.name}`
+    : roleLevel && role ? `Pulse · ${role.name} as ${roleLevel.level}`
+    : teamFocus ? `Pulse · ${teamFocus.teamName}`
     : status ? `Pulse · ${label(status)} (${tierPeople.length} ${tierPeople.length === 1 ? 'person' : 'people'})`
       : channel ? `Team pulse · ${channel} channel` : 'Team pulse';
   const toggleLine = (key: PeopleStatus) => setHiddenLines((current) => {
@@ -427,7 +481,8 @@ export default function SalesPeoplePerformancePage() {
 
   type PersonRow = (typeof personRows)[number];
   const detailColumns: DataGridColumn<PersonRow>[] = [
-    { key: 'name', header: 'Name' },
+    { key: 'name', header: 'Name', rawValue: (r) => r.name,
+      render: (r) => <>{r.name} <RoleBadge role={roleOfPerson(r.key)} /></> },
     money<PersonRow>('actual', 'Actual value (YTD)', (r) => r.actual),
     money<PersonRow>('target', 'YTD target', (r) => r.target),
     money<PersonRow>('lastYear', 'Same period last year', (r) => r.lastYear),
@@ -443,6 +498,8 @@ export default function SalesPeoplePerformancePage() {
     status && `Tier: ${label(status)}`,
     search.trim() && `Name contains: ${search.trim()}`,
     selected && `Person: ${selected.name}`,
+    roleLevel && role && `Person: ${role.name} · View: As ${roleLevel.level}`,
+    teamFocus && `Team: ${teamFocus.teamName}`,
   ].filter((p): p is string => !!p);
 
   async function exportPdf(key: string, title: string, headers: string[], rows: string[][], extra: string[] = [],
@@ -475,7 +532,9 @@ export default function SalesPeoplePerformancePage() {
   const exportTrend = () => exportPdf('trend', 'Actual vs target by month', ['Month', 'Actual', 'Target'],
     trendPoints.map((p) => [p.label, formatCurrency(p.actual), formatCurrency(p.target)]));
 
-  const cohortCaption = selected ? selected.name : headcount(cohort.length);
+  const cohortCaption = selected ? selected.name : roleLevel && role ? `${role.name} as ${roleLevel.level} · ${headcount(cohort.length)}`
+    : teamFocus ? `${teamFocus.teamName} · ${headcount(cohort.length)}` : headcount(cohort.length);
+  const statusLabel = (s: PeopleStatus) => label(s);
 
   return (
     <PermissionGuard pageKey="sales_people_performance">
@@ -564,8 +623,35 @@ export default function SalesPeoplePerformancePage() {
                 </div>
               </section>
 
+              {/* Director -> Manager -> Team Leader -> Team -> Salesperson (2026-11-29). */}
+              {hierarchy.data?.available && (
+                <HierarchyNav crumbs={crumbs} hierarchy={hierarchy.data} anchorDate={anchorDate} onPick={pickCrumb} />
+              )}
+              {/* A role holder: Personal | As Manager toggle; the role view shows their scope (own quota counted once). */}
+              {role && (
+                <RoleHeader role={role} view={view} options={viewOptions(role)} statusLabel={statusLabel}
+                  onViewChange={(v) => { setPersonKey(role.key); setViewParam(v); }} onClear={clearPage}
+                  personal={view === 'personal' ? allPeople.find((p) => p.key === role.key)?.status ?? null : null} />
+              )}
+              {role && roleLevel && (
+                <RoleScope role={role} view={roleLevel} anchorDate={anchorDate} statusLabel={statusLabel}
+                  onPickPerson={(k) => openPerson(k, null)} onPickTeam={openTeam} />
+              )}
+              {teamFocus && (
+                <Card className={styles.banner} role="status" data-testid="team-focus">
+                  <strong dir="auto">Team: {teamFocus.teamName}</strong>
+                  <span className={styles.muted} dir="auto">
+                    {[teamFocus.leaderName && `Team Leader ${teamFocus.leaderName}`, teamFocus.managerName && `Manager ${teamFocus.managerName}`,
+                      teamFocus.directorName && `Director ${teamFocus.directorName}`].filter(Boolean).join(' · ')}
+                  </span>
+                  <span className={styles.personFigures}>
+                    {compact(teamFocus.actual)} <span className={styles.muted}>of YTD target {compact(teamFocus.target)}</span>
+                  </span>
+                  <Button variant="secondary" onClick={() => setTeamKey(null)}>Show everyone</Button>
+                </Card>
+              )}
               {/* Selected person: everything below follows them. */}
-              {selected && (
+              {selected && !role && (
                 <Card className={styles.banner} style={{ borderInlineStart: `4px solid ${STATUS_COLOR[selected.status]}` }} role="status">
                   <strong>Selected: {selected.name}</strong>
                   <StatusPill status={selected.status} label={label(selected.status)} />

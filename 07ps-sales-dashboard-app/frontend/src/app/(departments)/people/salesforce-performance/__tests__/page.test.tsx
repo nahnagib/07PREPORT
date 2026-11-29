@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import Page from '../page';
 import { fetchPeopleOverview, type ContributionAtom, type PeopleStatus } from '../../../../../lib/salesPeoplePerformance';
+import { fetchSalesHierarchy } from '../../../../../lib/salesHierarchy';
 
 const state = vi.hoisted(() => ({
   anchorDate: '2026-02-15', effectiveFilters: { segmentKeys: [1, 2] }, isAtDefaults: true,
@@ -46,6 +47,10 @@ vi.mock('../../../../../components/AuthGuard', () => ({ PermissionGuard: ({ chil
 vi.mock('../../../../../lib/salesPeoplePerformance', async () => ({
   ...await vi.importActual('../../../../../lib/salesPeoplePerformance'),
   fetchPeopleOverview: vi.fn(),
+}));
+vi.mock('../../../../../lib/salesHierarchy', async () => ({
+  ...await vi.importActual('../../../../../lib/salesHierarchy'),
+  fetchSalesHierarchy: vi.fn(),
 }));
 type GridColumn = { key: string; header: string; render?: (r: Record<string, unknown>) => React.ReactNode };
 vi.mock('@07ps/ui', () => ({
@@ -118,6 +123,9 @@ beforeEach(() => {
   state.isAtDefaults = true;
   vi.mocked(fetchPeopleOverview).mockResolvedValue({ anchorDate: '2026-02-15', monthsElapsed: 1.5, statuses: [...statuses], people: team,
     contributions });
+  window.history.replaceState(null, '', '/'); // ?tier= / ?person= / ?view= live in the URL: every test starts clean
+  // No role views unless a test sets them (role-views.test.tsx covers them).
+  vi.mocked(fetchSalesHierarchy).mockResolvedValue({ available: false, anchorDate: '2026-02-15', roles: [], teams: [] });
 });
 afterEach(cleanup);
 
@@ -463,5 +471,114 @@ describe('Salesforce Performance: company total = Tachometer, directors as peopl
     expect(table.textContent).toContain('No target');
     expect(table.textContent).toContain('No-target person');
     expect(table.textContent).toContain('Unassigned');
+  });
+});
+
+// Role views (2026-11-29): Amal (1) manages teams A and C and sells in A; Mustapha (20, no Salesperson rows) directs A, B
+// and C. 9002 is a vacant seat of A; Ziad (5) left C in Dec 2025.
+describe('Salesforce Performance: role views (Personal | As Manager)', () => {
+  const fig = (actual: number, target: number) => ({ actual, target, achievement: actual / target, variance: actual - target,
+    variancePct: (actual - target) / target, status: (actual >= target ? 'on_target' : 'critical') as PeopleStatus, fullYearTarget: target * 12 });
+  const member = (key: number, name: string, leftMonth: string | null = null) => ({ key, name, personStatus: leftMonth ? 'Left' : 'Active',
+    leftMonth, ...fig(10, 20) });
+  const teamOf = (teamKey: string, members: ReturnType<typeof member>[], managerKey: number | null) => ({
+    teamKey, teamName: `Team ${teamKey}`, isDirect: true, leaderKey: null, leaderName: null, managerKey,
+    managerName: managerKey ? 'Amal' : null, directorKey: 20, directorName: 'Mustapha', own: fig(40, 100), members, ...fig(85, 200) });
+  const a = teamOf('A', [member(1, 'Amal'), member(4, 'Hadi'), member(9002, 'Vacant - A-S1')], 1);
+  const b = teamOf('B', [member(2, 'Omar'), member(6, 'Sara')], null);
+  const c = teamOf('C', [member(3, 'Basma'), member(5, 'Ziad', '2025-12')], 1);
+  const level = (lv: string, teams: ReturnType<typeof teamOf>[], own = fig(40, 100)) => ({ level: lv, teamCount: teams.length,
+    scope: fig(105, 400), own, teamExclOwn: fig(65, 300), months: [], teams });
+  const hierarchy = {
+    available: true, anchorDate: '2026-02-15',
+    roles: [
+      { key: 20, name: 'Mustapha', personStatus: 'Active', leftMonth: null, levels: [level('Director', [a, b, c], fig(0, 0))], any: level('Any', [a, b, c]) },
+      { key: 1, name: 'Amal', personStatus: 'Active', leftMonth: null, levels: [level('Manager', [a, c])], any: level('Any', [a, c]) },
+    ],
+    teams: [
+      { teamKey: 'A', teamName: 'Team A', leaderKey: null, managerKey: 1, directorKey: 20, reportsToKey: 1 },
+      { teamKey: 'B', teamName: 'Team B', leaderKey: null, managerKey: null, directorKey: 20, reportsToKey: 20 },
+      { teamKey: 'C', teamName: 'Team C', leaderKey: null, managerKey: 1, directorKey: 20, reportsToKey: 1 },
+    ],
+  };
+  const total = () => screen.getByRole('button', { name: /^Total sales people/ }).getAttribute('aria-label');
+  beforeEach(() => { vi.mocked(fetchSalesHierarchy).mockResolvedValue(hierarchy as never); });
+
+  it('a manager opens As Manager: badge, toggle, the three cards, and the tiers count only their teams', async () => {
+    window.history.replaceState(null, '', '/?person=1');
+    render(<Page />);
+    const header = await screen.findByTestId('role-header');
+    expect(within(header).getByTestId('role-badge').textContent).toBe('Manager · 2 teams');
+    expect(within(header).getAllByRole('radio').map((r) => `${r.textContent}:${r.getAttribute('aria-checked')}`))
+      .toEqual(['Personal:false', 'As Manager:true']);
+    expect(screen.getByTestId('card-own').textContent).toContain('Own quota');
+    expect(screen.getByTestId('card-team').textContent).toContain('Team excl. own');
+    expect(screen.getByTestId('card-scope').textContent).toContain('2 teams, own quota included once');
+    // Amal, Hadi, Basma: no vacant seat, no Ziad (left in 2025), nobody from team B
+    expect(total()).toBe('Total sales people: 3');
+    const details = screen.getByRole('region', { name: /^Performance details/ });
+    expect(within(details).getAllByRole('row').slice(1).map((r) => (r as HTMLTableRowElement).cells[0].textContent?.trim()))
+      .toEqual(['Amal Manager · 2 teams', 'Basma', 'Hadi']);
+  });
+
+  it('the toggle switches to Personal and the URL keeps the choice', async () => {
+    window.history.replaceState(null, '', '/?person=1');
+    render(<Page />);
+    fireEvent.click(within(await screen.findByTestId('role-header')).getByRole('radio', { name: 'Personal' }));
+    expect(window.location.search).toBe('?person=1&view=personal');
+    expect(screen.queryByTestId('role-scope')).toBeNull();
+    expect(total()).toBe('Total sales people: 7'); // Personal: the page as before, Amal selected
+    expect(within(screen.getByTestId('role-header')).getByRole('radio', { name: 'Personal' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('teams list their salespeople (vacant seats hidden) and open a team view', async () => {
+    window.history.replaceState(null, '', '/?person=1&view=manager');
+    render(<Page />);
+    const scope = await screen.findByTestId('role-scope');
+    fireEvent.click(within(scope).getByRole('button', { name: 'Show the salespeople of Team A' }));
+    expect(within(scope).queryByTestId('member-9002')).toBeNull();
+    expect(within(scope).getByTestId('member-4').textContent).toContain('Hadi');
+    fireEvent.click(within(scope).getByRole('button', { name: 'Team C' }));
+    expect(screen.getByTestId('team-focus').textContent).toContain('Team: Team C');
+    expect(window.location.search).toBe('?team=C');
+    expect(total()).toBe('Total sales people: 1'); // Basma; Ziad left before this year
+  });
+
+  it('the breadcrumb goes up to the director and back down', async () => {
+    window.history.replaceState(null, '', '/?person=1');
+    render(<Page />);
+    const nav = await screen.findByTestId('hierarchy-nav');
+    await within(nav).findByRole('button', { name: /Manager\s+Amal/ });
+    fireEvent.click(within(nav).getByRole('button', { name: /Director\s+Mustapha/ }));
+    expect(window.location.search).toBe('?person=20&view=director');
+    expect(within(screen.getByTestId('role-header')).getByTestId('role-badge').textContent).toBe('Director · 3 teams');
+    expect(total()).toBe('Total sales people: 5');
+    // one level down from the director: the manager, then the team that reports straight to the director
+    expect(within(screen.getByTestId('hierarchy-nav')).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim()))
+      .toEqual(['Everyone', 'Director Mustapha', 'Manager Amal', 'Team Team B']);
+    fireEvent.click(within(screen.getByTestId('hierarchy-nav')).getByRole('button', { name: 'Everyone' }));
+    expect(window.location.search).toBe('');
+    expect(screen.queryByTestId('role-header')).toBeNull();
+  });
+
+  it('search finds people by role; a plain salesperson gets no toggle', async () => {
+    render(<Page />);
+    const top = await screen.findByRole('region', { name: 'Top people by category' });
+    fireEvent.change(within(top).getByRole('textbox', { name: 'Search sales people' }), { target: { value: 'manager' } });
+    expect(shown('Critical')).toEqual(['Amal']);
+    fireEvent.change(within(top).getByRole('textbox', { name: 'Search sales people' }), { target: { value: '' } });
+    fireEvent.click(within(topCard('Top performer')).getByRole('button', { name: 'Omar' }));
+    expect(screen.queryByTestId('role-header')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Selected: Omar');
+  });
+
+  it('without a hierarchy (available: false) the page stays on Personal views', async () => {
+    vi.mocked(fetchSalesHierarchy).mockResolvedValue({ available: false, anchorDate: '2026-02-15', roles: [], teams: [] });
+    window.history.replaceState(null, '', '/?person=1&view=manager');
+    render(<Page />);
+    await screen.findByRole('region', { name: 'YTD tier summary' });
+    expect(screen.queryByTestId('role-header')).toBeNull();
+    expect(screen.queryByTestId('hierarchy-nav')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Selected: Amal');
   });
 });
