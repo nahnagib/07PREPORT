@@ -252,6 +252,9 @@ def test_core_dims_builds_the_hierarchy_from_the_structure_file(core):
     assert _q(core, "SELECT COUNT(*) FROM raw_excel_org") == [(2,)]
     assert _q(core, "SELECT SalespersonKey, status, SalesTeamKey, left_month FROM dim_salesperson WHERE SalespersonKey IN (54, 63) ORDER BY 1") == [
         (54, "Active", "-1", None), (63, "Left", "MJ-EST-BB", "2026-06")]
+    # 54 and 42 are Active with no home team but direct teams: not flagged (an Org Manager / Director needs no team)
+    assert _q(core, "SELECT status, failing_rows FROM etl_dq_result WHERE check_name = 'warn:salesperson_active_status_without_team'") == [
+        ("pass", 0)]
     scope = _q(core, "SELECT PersonKey, RoleLevel, SUM(Target_Revenue), SUM(Own_Target_Revenue) FROM fact_sales_scope_targets "
                      "WHERE YearMonth LIKE '2026-%' GROUP BY 1, 2 ORDER BY 1, 2")
     assert scope == [(42, "Any", 600, 0), (42, "Director", 600, 0), (54, "Any", 1500, 0), (54, "Director", 1500, 0),

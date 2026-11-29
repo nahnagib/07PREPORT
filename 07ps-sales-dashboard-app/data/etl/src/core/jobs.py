@@ -392,8 +392,12 @@ _ds("dim_sales_team", "core", "sql", "dim_sales_team", "upsert", ("SalesTeamKey"
 _ds("dim_salesperson", "core", "sql", "dim_salesperson", "upsert", ("SalespersonKey",), [
     _o("dim_salesperson", "SalesTeamKey", "dim_sales_team", "SalesTeamKey"), _o("dim_salesperson", "ChannelKey", "dim_channel", "ChannelKey"),
     q.custom_sql("warn:salesperson_active_status_without_team",  # no team = Inactive by rule; the sheet still says Active
+                 # an Active Manager / Director of the Org sheet needs no home team (org.role_holders)
                  "SELECT SalespersonKey, Name FROM raw_excel_salesperson WHERE UPPER(TRIM(Status)) = 'ACTIVE' "
-                 "AND (TeamKey IS NULL OR TRIM(TeamKey) = '') ORDER BY SalespersonKey", table="dim_salesperson", severity="warn")])
+                 "AND (TeamKey IS NULL OR TRIM(TeamKey) = '') "
+                 "AND SalespersonKey NOT IN (SELECT ManagerKey FROM raw_excel_org WHERE ManagerKey IS NOT NULL "
+                 "UNION SELECT DirectorKey FROM raw_excel_org WHERE DirectorKey IS NOT NULL) "
+                 "ORDER BY SalespersonKey", table="dim_salesperson", severity="warn")])
 _ds("map_odoo_user_salesperson", "core", "sql", "map_odoo_user_salesperson", "replace", ("odoo_user_id",), [
     _o("map_odoo_user_salesperson", "SalespersonKey", "dim_salesperson", "SalespersonKey")])
 _ds("map_odoo_team_sales_team", "core", "sql", "map_odoo_team_sales_team", "replace", ("odoo_team_id",), [
