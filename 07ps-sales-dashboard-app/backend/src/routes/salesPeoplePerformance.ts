@@ -5,6 +5,7 @@ import { requirePasswordChangeCleared, requirePermission } from '../middleware/p
 import { attachUserContext, resolveScopedFilters } from '../middleware/scopeContext';
 import { applyRoleDataScope, applySalespersonLock, type Filters } from '../measures/filters';
 import { computePersonContributions, computeSalesPeoplePerformance, DIRECTOR_CHANNELS, type DirectorChannel } from '../measures/salesPeoplePerformance';
+import { computeSalesHierarchy } from '../measures/salesHierarchy';
 
 export const salesPeoplePerformanceRouter = Router();
 salesPeoplePerformanceRouter.use(requireAuth, requirePasswordChangeCleared,
@@ -44,6 +45,32 @@ export function directorFiltersFor(scoped: Filters, context: NonNullable<Request
   }
   return out;
 }
+
+/**
+ * The filters of the hierarchy views (2026-11-29): the page's filters without its Salesperson pick (a manager's view is
+ * their teams' sales, not their own invoices), then the caller's role scope and salesperson lock. A caller who may see
+ * only some salespeople cannot see a whole team: no hierarchy (null), the page stays on Personal views.
+ */
+export function hierarchyFiltersFor(scoped: Filters, context: NonNullable<Request['userContext']>): Filters | null {
+  if (context.roleCode === 'SALESPERSON') return null;
+  try {
+    const f = applySalespersonLock(applyRoleDataScope({ ...scoped, salespersonKeys: undefined }, context.dataScopeRules ?? []), context);
+    return f.salespersonKeys?.length ? null : f;
+  } catch {
+    return null;
+  }
+}
+
+salesPeoplePerformanceRouter.get('/hierarchy', async (req, res, next) => {
+  try {
+    const filters = hierarchyFiltersFor(req.scopedFilters!, req.userContext!);
+    if (!filters) {
+      res.json({ available: false, anchorDate: res.locals.anchor.toISOString().slice(0, 10), roles: [], teams: [] });
+      return;
+    }
+    res.json({ available: true, ...await computeSalesHierarchy(pool, res.locals.anchor, filters) });
+  } catch (err) { next(err); }
+});
 
 salesPeoplePerformanceRouter.get('/overview', async (req, res, next) => {
   try {
