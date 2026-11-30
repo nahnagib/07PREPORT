@@ -1,33 +1,38 @@
 """
-structure_model.py -- builds and maintains Sales_Target_Structure.xlsx, the one file for sales people, teams and the
-team-based hierarchy (Salesperson -> Team Leader -> Manager -> Director). It replaces SalesTeam.xlsx.
+structure_model.py -- builds and maintains Sales_Target_Structure.xlsx, the ONE file for sales people, teams, who
+owns which team (Salesperson -> Team Leader -> Manager -> Director) and the monthly targets (2026-11-30). Every fact
+is typed in exactly one place; sales_targets.xlsx is generated from it.
 
-Usage
-  python structure_model.py migrate <sales_targets.xlsx> <SalesTeam.xlsx> <Sales_Target_Structure.xlsx>
-      One-off: builds the merged layout from SalesTeam.xlsx (people, teams, Odoo maps, channel, segment) and the
-      roles / Left decisions already typed in Sales_Target_Structure.xlsx (the earlier People + Teams layout).
-  python structure_model.py build <sales_targets.xlsx> <Sales_Target_Structure.xlsx>
-      Keeps every row you typed in People, Org, OdooUsers, OdooTeams, channel and segment; appends people and
-      target teams that are new in sales_targets.xlsx; rebuilds the read-only sheets (Org_View, Targets_By_Person,
-      Role_View, Target_Months, Checks, README). The previous file is copied to Input/_backup first.
-      Close the workbook in Excel before running.
-  python structure_model.py check <sales_targets.xlsx> <Sales_Target_Structure.xlsx>
-      Prints every check (computed in Python) and the target scopes per director / manager / team leader.
-      Exit code 1 when a check is ERROR.
+Usage (close the workbook in Excel first; the previous file is copied to Input/_backup)
+  python structure_model.py build <Sales_Target_Structure.xlsx>
+      Keeps every row you typed (People, Org, Assignments, Targets, OdooUsers, OdooTeams, channel, segment), applies
+      TargetFollows = No rows (vacant seat + its targets), rebuilds the formulas and the read-only sheets
+      (Org_View, Targets_By_Person, Role_View, Target_Months, Checks, README).
+  python structure_model.py export <Sales_Target_Structure.xlsx> <sales_targets.xlsx>
+      Writes sales_targets.xlsx (the 19-column layout the ETL always read) from Targets + Assignments + People + Org,
+      with the generated Director rows. A GENERATED file: never edit it. The ETL builds the same table itself from the
+      structure file (core.sales_structure), so only the structure file is uploaded.
+  python structure_model.py compare <new sales_targets.xlsx> <reference sales_targets.xlsx>
+      Cell-by-cell comparison on (Year, Month, TargetLevel, SalespersonKey); exit code 1 when an amount, key, team or
+      channel differs.
+  python structure_model.py check <Sales_Target_Structure.xlsx>
+      Prints every check and the target scopes per director / manager / team leader. Exit code 1 on an ERROR.
+  python structure_model.py migrate-assignments <sales_targets.xlsx> <Sales_Target_Structure.xlsx>
+      One-off (2026-11-30): pre-fills Assignments (each person's team / channel changes by month in sales_targets.xlsx,
+      People for the rest), moves the Salesperson target rows into the Targets sheet and People.Status into Seller.
 
-Sheets you edit: People, Org (and, rarely, OdooUsers / OdooTeams / channel / segment, same columns as SalesTeam.xlsx).
+Sheets you edit: People (SalespersonKey, Name, DistributionChannel, ChannelKey, Seller, Notes), Org, Assignments,
+Targets (Year, Month, SalespersonKey, amounts, TargetLevel). Grey cells are formulas or filled by this script.
 
-Rules (see the README sheet)
-  * Targets live only in sales_targets.xlsx. This file never holds money.
+Rules (see the README sheet and core.sales_structure)
+  * Team membership lives only in Assignments: a person's team for a month = their latest row with FromMonth <= that
+    month. Left: FromMonth = the first month the person is gone (LeftMonth = FromMonth - 1).
+  * People.TeamKey / Status / LeftMonth are derived: Status = Left after a Left row, else Inactive when Seller = No,
+    else Active. Inactive = not a salesperson: their Odoo sales still count in company and channel totals.
+  * A target row's team, company, city, segment and channel come from Assignments + Org; Director rows are generated.
   * Roll-up: a team reports to its Team Leader; no leader -> its Manager; no manager -> its Director.
-  * Org: one row per team per validity period (ValidFrom..ValidTo, YYYY-MM, both inclusive). A change closes the
-    old row (ValidTo) and adds a new one; history is never overwritten. The ETL's dim_sales_team is the row valid
-    today (else the team's latest row).
-  * Status: Active = a real salesperson; Inactive = not a salesperson (admin / back office / placeholder): their Odoo
-    sales still count in company and channel totals but never as a person; Left = a former salesperson, LeftMonth
-    required, history kept.
-  * SalespersonKey is the person key everywhere, so a manager's own quota and their manager role are one person.
-  * Vacant seats (SalespersonKey 9001+) never hold a role.
+  * Org: one row per team per validity period (ValidFrom..ValidTo, YYYY-MM, both inclusive).
+  * SalespersonKey is the person key everywhere. Vacant seats (SalespersonKey 9001+) never hold a role or an Odoo user.
 """
 from __future__ import annotations
 
@@ -40,19 +45,33 @@ import pandas as pd
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill, Protection
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-VACANT_MIN_KEY = 9001
+# the shared model: the ETL reads the file with the same code
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "07ps-sales-dashboard-app" / "data" / "etl" / "src"))
+from core import sales_structure as ss  # noqa: E402
+
+VACANT_MIN_KEY = ss.VACANT_MIN_KEY
 OPEN_END = "9999-12"
 DEFAULT_FROM = "2025-01"
-MAX_ROWS = 500  # formula / validation range of the edited sheets
+MAX_ROWS = 500  # formula / validation range of People, Org, Assignments
+MAX_TARGET_ROWS = 2000  # formula / validation range of Targets
 STATUSES = ("Active", "Inactive", "Left")
 FOLLOWS_SALESPERSON = "SALESPERSON"
 
 PEOPLE_INPUT = ["SalespersonKey", "Name", "TeamKey", "Status", "LeftMonth", "DistributionChannel", "ChannelKey", "Notes"]
-PEOPLE_COLS = PEOPLE_INPUT + ["RowCheck", "_Issues", "_Warn", "_LatestTargetTeam"]
+PEOPLE_TYPED = ["SalespersonKey", "Name", "DistributionChannel", "ChannelKey", "Seller", "Notes"]
+# TeamKey / Status / LeftMonth stay in columns C-E (the Org formulas read People!$D / $E)
+PEOPLE_COLS = ["SalespersonKey", "Name", "TeamKey", "Status", "LeftMonth", "DistributionChannel", "ChannelKey", "Seller", "Notes",
+               "RowCheck", "_Issues", "_Warn", "_LatestTargetTeam", "_LastSeq", "_LastEvent", "_SeatSeq"]
+ASSIGN_SHEET_COLS = ["SalespersonKey", "Name", "SalesTeamKey", "FromMonth", "Event", "TargetFollows", "Channel", "Notes",
+                     "VacantSeatKey", "RowCheck", "_Issues", "_Seq", "_Id", "_Chan"]
+ASSIGN_INPUT = ["SalespersonKey", "SalesTeamKey", "FromMonth", "Event", "TargetFollows", "Channel", "Notes"]
+TARGET_SHEET_COLS = ["Year", "Month", "SalespersonKey", "Target_Revenue", "Target_Volume", "ASP_LY", "ASP_ThisYear", "TargetLevel",
+                     "Salesperson", "YearMonth", "TargetDate", "SalesTeamKey", "SalesTeam", "Company", "CompanyKey", "City",
+                     "SalesSegment", "DistributionChannel", "RowCheck", "_Seq", "_ASeq", "_Event", "_OrgRow"]
 ORG_INPUT = ["TeamKey", "TeamName", "Company", "CompanyKey", "City", "Territory", "Segment", "SegmentKey", "TeamStatus",
              "TeamLeaderKey", "ManagerKey", "DirectorKey", "ValidFrom", "ValidTo", "Notes"]
 ORG_COLS = ["TeamKey", "TeamName", "Company", "CompanyKey", "City", "Territory", "Segment", "SegmentKey", "TeamStatus",
@@ -64,9 +83,6 @@ PASSTHROUGH = {"OdooUsers": ["odoo_user_id", "SalespersonKey", "odoo_user_name",
                "OdooTeams": ["odoo_team_id", "SalesTeamKey", "odoo_team_name", "note"],
                "channel": ["ChannelKey", "DistributionChannel"],
                "segment": ["SegmentKey", "Segment"]}
-
-# Org as of 2026-11-19 (Input/sales_targets_v2_MODEL_GUIDE.md section 1b): used only for teams new to the file.
-SEED_DIRECTORS = {"B2B": 54, "B2C": 42}
 
 HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 INPUT_FILL = PatternFill("solid", fgColor="FFF2CC")     # cells you edit
@@ -141,15 +157,135 @@ def _sheet_rows(ws, cols: list[str], keycols: list[str]) -> pd.DataFrame:
 
 
 def read_structure(path: str) -> dict[str, pd.DataFrame]:
-    """The edited sheets of the merged layout, as typed (formula columns ignored)."""
+    """The edited sheets, as typed. One-file layout (Assignments + Targets): People.TeamKey / Status / LeftMonth are
+    derived (core.sales_structure). The earlier layout (typed People.TeamKey / Status / LeftMonth, no Assignments) is
+    read as it is, for migrate-assignments."""
     wb = load_workbook(path, data_only=False)
     if "Org" not in wb.sheetnames:
-        raise SystemExit(f"{path} has the earlier layout (People + Teams): run 'migrate' first.")
-    out = {"People": _sheet_rows(wb["People"], PEOPLE_INPUT, ["SalespersonKey", "Name"]),
-           "Org": _sheet_rows(wb["Org"], ORG_INPUT, ["TeamKey", "TeamName"])}
+        raise SystemExit(f"{path} has the earlier People + Teams layout: not supported any more.")
+    if "Assignments" not in wb.sheetnames:
+        out = {"People": _sheet_rows(wb["People"], PEOPLE_INPUT, ["SalespersonKey", "Name"])}
+    else:
+        typed = ss.read(path)
+        people = ss.derive_people(typed)
+        out = {"People": people[PEOPLE_INPUT + ["Seller"]].copy(), "Assignments": typed["Assignments"], "Targets": typed["Targets"]}
+    out["Org"] = _sheet_rows(wb["Org"], ORG_INPUT, ["TeamKey", "TeamName"])
     for name, cols in PASSTHROUGH.items():
         out[name] = _sheet_rows(wb[name], cols, cols[:1])
     return _normalize(out)
+
+
+def model_sheets(s: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """The sheets in the shape core.sales_structure expects."""
+    p = s["People"]
+    people = pd.DataFrame({"SalespersonKey": ss.keys(p["SalespersonKey"]), "Name": p["Name"], "Seller": p["Seller"],
+                           "DistributionChannel": p["DistributionChannel"], "ChannelKey": ss.keys(p["ChannelKey"]), "Notes": p["Notes"]})
+    org = s["Org"].copy()
+    for c in ("CompanyKey", "SegmentKey", "TeamLeaderKey", "ManagerKey", "DirectorKey"):
+        org[c] = ss.keys(org[c])
+    return {"People": people, "Org": org, "Assignments": s["Assignments"], "Targets": s["Targets"],
+            "channel": s["channel"], "segment": s["segment"], "OdooUsers": s["OdooUsers"], "OdooTeams": s["OdooTeams"]}
+
+
+def targets_frame(s: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """The generated sales_targets rows (Director rows included) in the shape read_targets gives. Rows without a team
+    are kept (no team), so the views still build while Checks shows the error."""
+    t = ss.build_targets(model_sheets(s), strict=False)
+    t["YearMonth"] = t["Year"].astype(int).astype(str) + "-" + t["Month"].astype(int).astype(str).str.zfill(2)
+    t["SalesTeamKey"] = t["SalesTeamKey"].map(_text)
+    t["Level"] = t["TargetLevel"].map(_text).str.lower()
+    return t
+
+
+# ----------------------------------------------------------------------------------------------- one-off pre-fill
+def migrate_assignments(t: pd.DataFrame, s: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Earlier layout + sales_targets.xlsx -> Assignments, Targets and People.Seller, with nothing changed in the numbers:
+    each person's (team, channel) changes by month in the Salesperson target rows become Join / Transfer / Change rows;
+    people without targets join their People.TeamKey in 2025-01 (or in their LeftMonth when earlier); Left people get a
+    Left row the month after LeftMonth. Stops when the derived People.TeamKey / Status / LeftMonth would change."""
+    p = s["People"]
+    sp = salesperson_targets(t).sort_values("YearMonth", kind="stable")
+    rows = []
+    for r in p.sort_values("SalespersonKey").itertuples():
+        k = int(r.SalespersonKey)
+        x = sp[sp["SalespersonKey"].eq(k)]
+        if len(x):
+            prev = None
+            for month, g in x.groupby("YearMonth"):
+                cur = (g["SalesTeamKey"].iloc[0], _text(g["DistributionChannel"].iloc[0]))
+                if prev is None:
+                    rows.append((k, cur[0], month, "Join", "Yes", cur[1], "pre-filled from sales_targets.xlsx"))
+                elif cur[0] != prev[0]:
+                    rows.append((k, cur[0], month, "Transfer", "Yes", cur[1] if cur[1] != prev[1] else "", "pre-filled from sales_targets.xlsx"))
+                elif cur[1] != prev[1]:
+                    rows.append((k, cur[0], month, "Change", "Yes", cur[1], "pre-filled: channel change in sales_targets.xlsx"))
+                prev = cur
+        elif r.TeamKey:
+            start = min(DEFAULT_FROM, r.LeftMonth) if r.Status == "Left" and r.LeftMonth else DEFAULT_FROM
+            rows.append((k, r.TeamKey, start, "Join", "Yes", "", "pre-filled from People (start month unknown)"))
+        if r.Status == "Left":
+            rows.append((k, "", ss.add_months(r.LeftMonth, 1), "Left", "Yes", "", "pre-filled from People.LeftMonth"))
+    a = pd.DataFrame(rows, columns=ss.ASSIGN_TYPED)
+    a["SalespersonKey"] = ss.keys(a["SalespersonKey"])
+    a["VacantSeatKey"] = None
+    a["SheetRow"] = range(2, len(a) + 2)
+    x = t[t["Level"].eq("salesperson")]
+    targets = pd.DataFrame({"Year": ss.keys(x["Year"]), "Month": ss.keys(x["Month"]), "SalespersonKey": ss.keys(x["SalespersonKey"]),
+                            **{c: x[c] for c in ("Target_Revenue", "Target_Volume", "ASP_LY", "ASP_ThisYear")},
+                            "TargetLevel": x["TargetLevel"].map(_text)}).reset_index(drop=True)
+    targets["SheetRow"] = range(2, len(targets) + 2)
+    out = dict(s)
+    out["People"] = p.assign(Seller=p["Status"].map(lambda v: "No" if v == "Inactive" else "Yes"))
+    out["Assignments"], out["Targets"] = a, targets
+    derived = ss.derive_people(model_sheets(out))
+    for c in ("TeamKey", "Status", "LeftMonth"):
+        differ = [f"{k}: {x!r} -> {y!r}" for k, x, y in zip(p["SalespersonKey"], p[c], derived[c]) if _text(x) != _text(y)]
+        if differ:
+            raise SystemExit(f"pre-fill would change People.{c}: {differ}")
+    return out
+
+
+# ----------------------------------------------------------------------------------------------- TargetFollows = No
+def apply_target_follows(s: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], list[str]]:
+    """Each Transfer / Left row with TargetFollows = No and no VacantSeatKey yet: a new vacant seat (next 9001+ key)
+    joins the person's old team from FromMonth, and the person's target rows from FromMonth on move to that seat. The
+    person starts with no target in the new team. Running build again changes nothing (VacantSeatKey is set)."""
+    s = {k: (v.copy() if isinstance(v, pd.DataFrame) else v) for k, v in s.items()}
+    notes = []
+    while True:
+        a, p, t = s["Assignments"], s["People"], s["Targets"]
+        todo = a[a["TargetFollows"].eq("No") & a["Event"].isin(["Transfer", "Left"]) & a["VacantSeatKey"].map(lambda v: v is None)]
+        if todo.empty:
+            break
+        i = todo.index[0]
+        r = a.loc[i]
+        model = model_sheets(s)
+        tl = ss.timeline(model["Assignments"], model["People"])
+        before = ss.at_month(tl, r["SalespersonKey"], ss.add_months(r["FromMonth"], -1))
+        if before is None or not before["Team"]:
+            raise SystemExit(f"Assignments row {r['SheetRow']}: TargetFollows = No but {r['SalespersonKey']} has no team before {r['FromMonth']}")
+        used = [k for k in ss.keys(p["SalespersonKey"]) if k is not None and k >= VACANT_MIN_KEY]
+        seat = max(used, default=VACANT_MIN_KEY - 1) + 1
+        name = dict(zip(p["SalespersonKey"], p["Name"])).get(r["SalespersonKey"], "?")
+        channel = before["EffChannel"]
+        channel_key = next((ss.key(k) for k, c in zip(s["channel"]["ChannelKey"], s["channel"]["DistributionChannel"]) if _text(c) == channel), None)
+        seat_row = {"SalespersonKey": seat, "Name": f"Vacant seat {seat} ({before['Team']})", "TeamKey": before["Team"], "Status": "Active",
+                    "LeftMonth": "", "DistributionChannel": channel, "ChannelKey": channel_key, "Seller": "Yes",
+                    "Notes": f"Vacant seat: targets of {name} ({r['SalespersonKey']}) from {r['FromMonth']} (TargetFollows = No, {datetime.now():%Y-%m-%d})"}
+        join = {"SalespersonKey": seat, "SalesTeamKey": before["Team"], "FromMonth": r["FromMonth"], "Event": "Join", "TargetFollows": "Yes",
+                "Channel": channel, "Notes": f"vacant seat for the targets of {name}", "VacantSeatKey": None, "SheetRow": int(a["SheetRow"].max()) + 1}
+        a = a.copy()
+        a.at[i, "VacantSeatKey"] = seat
+        month = [f"{y:04d}-{m:02d}" if y is not None and m is not None else "" for y, m in zip(t["Year"], t["Month"])]
+        moved = t["SalespersonKey"].eq(r["SalespersonKey"]) & pd.Series(month, index=t.index).ge(r["FromMonth"])
+        t = t.copy()
+        t.loc[moved, "SalespersonKey"] = seat
+        s["People"] = pd.concat([p.astype(object), pd.DataFrame([seat_row]).astype(object)], ignore_index=True)
+        s["Assignments"] = pd.concat([a.astype(object), pd.DataFrame([join]).astype(object)], ignore_index=True)
+        s["Targets"] = t
+        notes.append(f"{name} ({r['SalespersonKey']}) {r['Event']} {r['FromMonth']}: vacant seat {seat} in {before['Team']}, "
+                     f"{int(moved.sum())} target rows moved to it")
+    return s, notes
 
 
 def _normalize(s: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
@@ -168,130 +304,6 @@ def _normalize(s: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     s = dict(s)
     s["People"], s["Org"] = p, o
     return s
-
-
-def read_earlier_layout(path: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """The first layout (People: PersonKey, PersonName, Status, LeftMonth, Notes; Teams: one row per team period)."""
-    wb = load_workbook(path, data_only=False)
-    people = _sheet_rows(wb["People"], ["PersonKey", "PersonName", "Status", "LeftMonth", "Notes"], ["PersonKey", "PersonName"])
-    teams = _sheet_rows(wb["Teams"], ["SalesTeamKey", "TeamLeaderKey", "ManagerKey", "DirectorKey", "ValidFrom", "ValidTo", "Notes"],
-                        ["SalesTeamKey"])
-    people["PersonKey"] = people["PersonKey"].map(_key)
-    people["LeftMonth"] = people["LeftMonth"].map(_ym)
-    for c in ("TeamLeaderKey", "ManagerKey", "DirectorKey"):
-        teams[c] = teams[c].map(_key)
-    for c in ("ValidFrom", "ValidTo"):
-        teams[c] = teams[c].map(_ym)
-    teams["SalesTeamKey"] = teams["SalesTeamKey"].map(_text)
-    return people, teams
-
-
-# ----------------------------------------------------------------------------------------------- migrate / merge
-def migrate(t: pd.DataFrame, salesteam_path: str, earlier_path: str) -> tuple[dict[str, pd.DataFrame], list[str]]:
-    """SalesTeam.xlsx + the earlier structure file -> the merged layout. Returns (sheets, notes of what changed)."""
-    x = pd.read_excel(salesteam_path, sheet_name=None, dtype=object)
-    old_people, old_teams = read_earlier_layout(earlier_path)
-    notes: list[str] = []
-
-    sp = x["salesperson"]
-    people = pd.DataFrame({
-        "SalespersonKey": sp["SalespersonKey"].map(_key), "Name": sp["Name"].map(_text),
-        "TeamKey": sp["TeamKey"].map(_text), "Status": sp["Status"].map(_text), "LeftMonth": "",
-        "DistributionChannel": sp["DistributionChannel"].map(_text), "ChannelKey": sp["ChannelKey"].map(_key), "Notes": ""})
-    for k, raw in zip(sp["SalespersonKey"], sp["TeamKey"]):
-        if isinstance(raw, str) and raw != raw.strip():
-            notes.append(f"People {int(k)}: TeamKey {raw!r} -> {raw.strip()!r} (stray whitespace removed)")
-    # decisions already confirmed in the earlier structure file (2026-11-29): Left + LeftMonth, Active, notes
-    old = old_people.set_index("PersonKey")
-    for i, r in people.iterrows():
-        k = r["SalespersonKey"]
-        if k not in old.index:
-            continue
-        o = old.loc[k]
-        if _text(o["Notes"]):
-            people.at[i, "Notes"] = _text(o["Notes"]).replace("Left per model guide 2026-11-19; LeftMonth = last target month, please check",
-                                                              "Left: LeftMonth confirmed 2026-11-29")
-        if _text(o["Status"]) == "Left" and r["Status"] != "Left":
-            notes.append(f"People {k} {r['Name']}: Status {r['Status'] or '(blank)'} -> Left, LeftMonth {o['LeftMonth']}")
-            people.at[i, "Status"], people.at[i, "LeftMonth"] = "Left", o["LeftMonth"]
-    for k, why in ((54, "B2B Director: Active, no home team needed (2026-11-29)"),):
-        i = people.index[people["SalespersonKey"].eq(k)][0]
-        if people.at[i, "Status"] != "Active":
-            notes.append(f"People {k} {people.at[i, 'Name']}: Status {people.at[i, 'Status'] or '(blank)'} -> Active")
-        people.at[i, "Status"], people.at[i, "Notes"] = "Active", why
-
-    st = x["salesteam"]
-    roles = old_teams.set_index("SalesTeamKey")
-    org = []
-    for _, r in st.iterrows():
-        key = _text(r["TeamKey"])
-        seg = _text(r["Segment"])
-        rows = old_teams[old_teams["SalesTeamKey"].eq(key)]
-        if len(rows):
-            for _, o in rows.iterrows():
-                org.append(_org_row(r, o["TeamLeaderKey"], o["ManagerKey"], o["DirectorKey"], o["ValidFrom"], o["ValidTo"], _text(o["Notes"])))
-        else:
-            director = SEED_DIRECTORS.get(seg.upper()) if seg.upper() in SEED_DIRECTORS and key != "AT-ALL-00" else None
-            note = "No targets: director by segment, please check" if director else "No targets; not a B2B/B2C sales team" if seg.upper() not in SEED_DIRECTORS else "No targets: director not assigned yet"
-            org.append(_org_row(r, None, None, director, DEFAULT_FROM, OPEN_END, note))
-    org = pd.DataFrame(org, columns=ORG_INPUT)
-    missing_roles = sorted(set(roles.index) - set(org["TeamKey"]))
-    if missing_roles:
-        notes.append(f"teams in the earlier structure file but not in SalesTeam.xlsx salesteam: {missing_roles}")
-
-    users = x["OdooUsers"][PASSTHROUGH["OdooUsers"]].copy()
-    teams_by_key = dict(zip(people["SalespersonKey"], people["TeamKey"]))
-    status_by_key = dict(zip(people["SalespersonKey"], people["Status"]))
-    for i, u in users.iterrows():
-        k = _key(u["SalespersonKey"])
-        note = _text(u["note"])
-        if "no team: Inactive" in note and status_by_key.get(k) == "Active" and teams_by_key.get(k):
-            new = f"bootstrap: Odoo-only salesperson; now Active on {teams_by_key[k]} (note updated 2026-11-29)"
-            notes.append(f"OdooUsers {int(u['odoo_user_id'])} -> {k}: note '{note}' -> '{new}'")
-            users.at[i, "note"] = new
-    sheets = {"People": people, "Org": org, "OdooUsers": users}
-    for name in ("OdooTeams", "channel", "segment"):
-        sheets[name] = x[name][PASSTHROUGH[name]].copy()
-    return _normalize(sheets), notes
-
-
-def _org_row(team: pd.Series, leader, manager, director, valid_from, valid_to, notes) -> dict:
-    return {"TeamKey": _text(team["TeamKey"]), "TeamName": _text(team["TeamName"]), "Company": _text(team["Company"]),
-            "CompanyKey": _key(team["CompanyKey"]), "City": _text(team["City"]), "Territory": _text(team.get("Territory")),
-            "Segment": _text(team["Segment"]), "SegmentKey": _key(team["SegmentKey"]), "TeamStatus": _text(team["Status"]),
-            "TeamLeaderKey": leader, "ManagerKey": manager, "DirectorKey": director,
-            "ValidFrom": valid_from, "ValidTo": valid_to, "Notes": notes}
-
-
-def append_new(t: pd.DataFrame, s: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], dict]:
-    """New SalespersonKeys and target teams of sales_targets.xlsx get a row; nothing existing is touched."""
-    sp = salesperson_targets(t).sort_values("YearMonth")
-    latest = sp.groupby("SalespersonKey").last()
-    people, org = s["People"], s["Org"]
-    new_keys = [int(k) for k in latest.index if k not in set(people["SalespersonKey"].dropna())]
-    add_p = pd.DataFrame([{"SalespersonKey": k, "Name": _text(latest.at[k, "Salesperson"]), "TeamKey": latest.at[k, "SalesTeamKey"],
-                           "Status": "Active", "LeftMonth": "", "DistributionChannel": _text(latest.at[k, "DistributionChannel"]),
-                           "ChannelKey": None,
-                           "Notes": "Vacant seat (not a person): cannot hold a role" if k >= VACANT_MIN_KEY
-                           else f"Added {datetime.now():%Y-%m-%d} from sales_targets.xlsx: check channel"} for k in new_keys],
-                         columns=PEOPLE_INPUT)
-    team_keys = set(org["TeamKey"])
-    new_teams = sorted(set(sp["SalesTeamKey"]) - team_keys - {""})
-    add_o = []
-    for key in new_teams:
-        r = sp[sp["SalesTeamKey"].eq(key)].iloc[-1]
-        seg = _text(r["SalesSegment"]).upper()
-        add_o.append({"TeamKey": key, "TeamName": _text(r["SalesTeam"]), "Company": _text(r["Company"]), "CompanyKey": _key(r["CompanyKey"]),
-                      "City": _text(r["City"]), "Territory": "", "Segment": seg, "SegmentKey": {"B2B": 1, "B2C": 2}.get(seg),
-                      "TeamStatus": "Active", "TeamLeaderKey": None, "ManagerKey": None, "DirectorKey": SEED_DIRECTORS.get(seg),
-                      "ValidFrom": DEFAULT_FROM, "ValidTo": OPEN_END,
-                      "Notes": f"Added {datetime.now():%Y-%m-%d} from sales_targets.xlsx: director by segment, please check"})
-    s = dict(s)
-    if len(add_p):
-        s["People"] = pd.concat([people.astype(object), add_p.astype(object)], ignore_index=True)
-    if add_o:
-        s["Org"] = pd.concat([org.astype(object), pd.DataFrame(add_o, columns=ORG_INPUT).astype(object)], ignore_index=True)
-    return s, {"people": new_keys, "teams": new_teams}
 
 
 # ----------------------------------------------------------------------------------------------- the model
@@ -524,55 +536,208 @@ P_KEYS = f"People!$A$2:$A${LAST}"
 P_NAMES = f"People!$B$2:$B${LAST}"
 
 
+def _unlock(ws, cols: list[str], typed: list[str], last: int):
+    """Typed cells yellow and unlocked; formula cells grey and locked (the sheet is protected)."""
+    for row in range(2, last + 1):
+        for n in cols:
+            cell = ws[f"{_col(cols, n)}{row}"]
+            cell.fill = INPUT_FILL if n in typed else FORMULA_FILL
+            if n in typed:
+                cell.protection = Protection(locked=False)
+
+
+def _protect_edited(ws):
+    """Protected so the grey formula cells can't be typed over; filter, sort and row insert stay allowed."""
+    _protect(ws)
+    ws.protection.insertRows = False
+    ws.protection.formatCells = False
+
+
+def _now_seq() -> str:
+    return "(YEAR(TODAY())*12+MONTH(TODAY())-1)"
+
+
+A_LAST = MAX_ROWS + 1
+T_LAST = MAX_TARGET_ROWS + 1
+
+
+def _a(n: str) -> str:
+    """An Assignments column range."""
+    c = _col(ASSIGN_SHEET_COLS, n)
+    return f"Assignments!${c}$2:${c}${A_LAST}"
+
+
 def write_people(wb, people: pd.DataFrame, latest: dict[int, str]):
     ws = wb.create_sheet("People")
     C = lambda n: _col(PEOPLE_COLS, n)
     O = lambda n: f"Org!${_col(ORG_COLS, n)}$2:${_col(ORG_COLS, n)}${LAST}"
     _header(ws, PEOPLE_COLS, {"Name": 24, "TeamKey": 15, "DistributionChannel": 18, "Notes": 50, "RowCheck": 50}, {
         "SalespersonKey": "The person key everywhere (targets, Odoo users, roles). Never reuse a key for another person.",
-        "TeamKey": "Home team (dropdown from Org). Directors and managers may leave it blank.",
-        "Status": "Active = a real salesperson. Inactive = not a salesperson (admin / back office / placeholder): their Odoo "
-                  "sales count in company and channel totals but never as a person. Left = a former salesperson (LeftMonth required).",
-        "LeftMonth": "YYYY-MM, the last month the person worked. Required when Status = Left.",
+        "TeamKey": "Formula (do not type): the team of the person's latest Assignments row up to this month. A leaver keeps "
+                   "their last team. Change it in Assignments.",
+        "Status": "Formula (do not type): Left after a Left row in Assignments, else Inactive when Seller = No, else Active.",
+        "LeftMonth": "Formula (do not type): the month before the Left row's FromMonth (the last month worked).",
+        "Seller": "Yes (default) = a real salesperson. No = not a salesperson (admin / back office / placeholder): their Odoo "
+                  "sales count in company and channel totals but never as a person (Status Inactive).",
+        "DistributionChannel": "The person's channel today (Odoo sales). The channel of a target month comes from Assignments.Channel.",
         "ChannelKey": "From sheet channel; must match DistributionChannel.",
         "RowCheck": "Formula: OK, or what is wrong with this row."})
     for r in people.itertuples():
-        ws.append([r.SalespersonKey, r.Name, r.TeamKey or None, r.Status or None, r.LeftMonth or None,
-                   r.DistributionChannel or None, r.ChannelKey, r.Notes or None, None, None, None,
-                   latest.get(int(r.SalespersonKey)) if r.SalespersonKey is not None else None])
-    status_dv = DataValidation(type="list", formula1='"' + ",".join(STATUSES) + '"', allow_blank=True)
-    team_dv = DataValidation(type="list", formula1=f"={O('TeamKey')}", allow_blank=True, showErrorMessage=False)
-    channel_dv = DataValidation(type="list", formula1=f"=channel!$A$2:$A$50", allow_blank=True)
-    for dv, col in ((status_dv, "Status"), (team_dv, "TeamKey"), (channel_dv, "ChannelKey")):
+        k = None if r.SalespersonKey is None or pd.isna(r.SalespersonKey) else int(r.SalespersonKey)
+        ws.append([k, r.Name, None, None, None, r.DistributionChannel or None, None if pd.isna(r.ChannelKey) else int(r.ChannelKey),
+                   r.Seller or None, r.Notes or None, None, None, None, latest.get(k) if k is not None else None])
+    seller_dv = DataValidation(type="list", formula1='"Yes,No"', allow_blank=True)
+    channel_dv = DataValidation(type="list", formula1="=channel!$A$2:$A$50", allow_blank=True)
+    for dv, col in ((seller_dv, "Seller"), (channel_dv, "ChannelKey")):
         ws.add_data_validation(dv)
         dv.add(f"{C(col)}2:{C(col)}{LAST}")
-    A, T, S, L, D, K = (C(n) for n in ("SalespersonKey", "TeamKey", "Status", "LeftMonth", "DistributionChannel", "ChannelKey"))
+    A, T, S, L, D, K, H = (C(n) for n in ("SalespersonKey", "TeamKey", "Status", "LeftMonth", "DistributionChannel", "ChannelKey", "Seller"))
+    LS, LE, SS = C("_LastSeq"), C("_LastEvent"), C("_SeatSeq")
+    _unlock(ws, PEOPLE_COLS, PEOPLE_TYPED, LAST)
     for row in range(2, LAST + 1):
-        for n in PEOPLE_COLS:
-            ws[f"{C(n)}{row}"].fill = INPUT_FILL if n in PEOPLE_INPUT else FORMULA_FILL
-        ws[f"{L}{row}"].number_format = "@"
-        mgr = (f'COUNTIF({O("ManagerKey")},${A}{row})+COUNTIF({O("DirectorKey")},${A}{row})')
+        ws[f"{LS}{row}"] = f'=IF(${A}{row}="","",_xlfn.MAXIFS({_a("_Seq")},{_a("SalespersonKey")},${A}{row}))'
+        ws[f"{LE}{row}"] = (f'=IF(N(${LS}{row})=0,"",IFERROR(INDEX({_a("Event")},MATCH(${A}{row}&"|"&${LS}{row},{_a("_Id")},0)),""))')
+        seat_now = f'_xlfn.MAXIFS({_a("_Seq")},{_a("SalespersonKey")},${A}{row},{_a("_Seq")},"<="&{_now_seq()},{_a("Event")},"<>Left")'
+        seat_first = f'_xlfn.MINIFS({_a("_Seq")},{_a("SalespersonKey")},${A}{row},{_a("Event")},"<>Left")'
+        ws[f"{SS}{row}"] = f'=IF(${A}{row}="","",IF({seat_now}>0,{seat_now},{seat_first}))'
+        ws[f"{T}{row}"] = (f'=IF(N(${SS}{row})=0,"",IFERROR(INDEX({_a("SalesTeamKey")},MATCH(${A}{row}&"|"&${SS}{row},{_a("_Id")},0))&"",""))')
+        ws[f"{S}{row}"] = f'=IF(${A}{row}="","",IF(${LE}{row}="Left","Left",IF(${H}{row}="No","Inactive","Active")))'
+        ws[f"{L}{row}"] = (f'=IF(${LE}{row}="Left",TEXT(INT((${LS}{row}-1)/12),"0000")&"-"&TEXT(MOD(${LS}{row}-1,12)+1,"00"),"")')
+        mgr = f'COUNTIF({O("ManagerKey")},${A}{row})+COUNTIF({O("DirectorKey")},${A}{row})'
         ws[f"{C('_Issues')}{row}"] = (
             f'=IF(${A}{row}="","",CONCATENATE('
             f'IF(COUNTIF({P_KEYS},${A}{row})>1,"SalespersonKey used twice; ",""),'
-            f'IF(ISNA(MATCH(${S}{row},{{"Active","Inactive","Left"}},0)),"Status must be Active, Inactive or Left; ",""),'
-            f'IF(AND(${S}{row}="Left",OR(LEN(${L}{row})<>7,MID(${L}{row},5,1)<>"-")),"Left needs LeftMonth YYYY-MM; ",""),'
-            f'IF(AND(${T}{row}<>"",COUNTIF({O("TeamKey")},${T}{row})=0),"TeamKey not in Org; ",""),'
-            f'IF(OR(LEN(${T}{row})<>LEN(TRIM(CLEAN(${T}{row}))),ISNUMBER(SEARCH(CHAR(9),${T}{row}))),"TeamKey has stray spaces or tabs; ",""),'
-            f'IF(AND(${S}{row}="Active",${T}{row}="",{mgr}=0),"Active needs a home team (not a manager or director); ",""),'
+            f'IF(AND(${H}{row}<>"",${H}{row}<>"Yes",${H}{row}<>"No"),"Seller must be Yes or No; ",""),'
+            f'IF(AND(${S}{row}="Active",${T}{row}="",{mgr}=0),"Active needs a team: add a Join row in Assignments (or Seller = No); ",""),'
             f'IF(AND(${K}{row}<>"",IFERROR(INDEX(channel!$B$2:$B$50,MATCH(${K}{row},channel!$A$2:$A$50,0)),"#")<>${D}{row},${D}{row}<>""),"ChannelKey does not match DistributionChannel; ",""),'
             f'IF(AND(${K}{row}="",${D}{row}<>""),"DistributionChannel has no ChannelKey; ","")))')
         ws[f"{C('_Warn')}{row}"] = (
             f'=IF(${A}{row}="","",CONCATENATE('
-            f'IF(AND(${S}{row}="Active",${C("_LatestTargetTeam")}{row}<>"",${T}{row}<>${C("_LatestTargetTeam")}{row},{mgr}=0),'
-            f'"home team is not the latest target team "&${C("_LatestTargetTeam")}{row}&"; ",""),'
-            f'IF(AND(${S}{row}="Inactive",${C("_LatestTargetTeam")}{row}<>""),"has targets but is Inactive; ","")))')
+            f'IF(AND(${S}{row}="Inactive",${C("_LatestTargetTeam")}{row}<>""),"has targets but Seller = No; ","")))')
         ws[f"{C('RowCheck')}{row}"] = (f'=IF(${A}{row}="","",IF(${C("_Issues")}{row}<>"","ERROR: "&${C("_Issues")}{row},'
                                       f'IF(${C("_Warn")}{row}<>"","WARNING: "&${C("_Warn")}{row},"OK")))')
     _status_formats(ws, C("RowCheck"), LAST)
-    for n in ("_Issues", "_Warn", "_LatestTargetTeam"):
+    for n in ("_Issues", "_Warn", "_LatestTargetTeam", "_LastSeq", "_LastEvent", "_SeatSeq"):
         ws.column_dimensions[C(n)].hidden = True
     ws.auto_filter.ref = f"A1:{C('RowCheck')}{max(2, len(people) + 1)}"
+    _protect_edited(ws)
+
+
+def write_assignments(wb, a: pd.DataFrame):
+    ws = wb.create_sheet("Assignments")
+    C = lambda n: _col(ASSIGN_SHEET_COLS, n)
+    _header(ws, ASSIGN_SHEET_COLS, {"Name": 24, "SalesTeamKey": 15, "FromMonth": 11, "Event": 10, "TargetFollows": 13, "Channel": 13,
+                                    "Notes": 50, "VacantSeatKey": 13, "RowCheck": 50}, {
+        "SalespersonKey": "The ONLY place for team membership. A person's team in a month = their latest row with FromMonth <= that month.",
+        "SalesTeamKey": "The team from FromMonth on (dropdown from Org). Blank on a Left row. A Change row repeats the current team.",
+        "FromMonth": "YYYY-MM (text): the first month of this row. Left: the first month the person is gone.",
+        "Event": "Join = first team (or back after Left). Transfer = another team. Change = same team, new channel. Left = gone "
+                 "(Status Left, LeftMonth = the month before).",
+        "TargetFollows": "Yes (default): the person's target rows stay theirs. No (Transfer / Left): run build -- their targets from "
+                         "FromMonth move to a new vacant seat (9001+) in the old team; they start with no target in the new team.",
+        "Channel": "Distribution channel from FromMonth on (blank = unchanged). Used for the target rows of these months.",
+        "VacantSeatKey": "Filled by structure_model.py build when TargetFollows = No: the vacant seat that took the targets."})
+    for r in a.itertuples():
+        ws.append([r.SalespersonKey, None, r.SalesTeamKey or None, r.FromMonth, r.Event, r.TargetFollows or None, r.Channel or None,
+                   r.Notes or None, r.VacantSeatKey])
+    key_dv = DataValidation(type="list", formula1=f"={P_KEYS}", allow_blank=True)
+    team_dv = DataValidation(type="list", formula1=f"=Org!${_col(ORG_COLS, 'TeamKey')}$2:${_col(ORG_COLS, 'TeamKey')}${LAST}", allow_blank=True)
+    event_dv = DataValidation(type="list", formula1='"' + ",".join(ss.EVENTS) + '"', allow_blank=True)
+    follows_dv = DataValidation(type="list", formula1='"Yes,No"', allow_blank=True)
+    channel_dv = DataValidation(type="list", formula1="=channel!$B$2:$B$50", allow_blank=True)
+    for dv, col in ((key_dv, "SalespersonKey"), (team_dv, "SalesTeamKey"), (event_dv, "Event"), (follows_dv, "TargetFollows"),
+                    (channel_dv, "Channel")):
+        ws.add_data_validation(dv)
+        dv.add(f"{C(col)}2:{C(col)}{A_LAST}")
+    K, N, TM, F, E, TF, CH, V, SQ, ID = (C(n) for n in ("SalespersonKey", "Name", "SalesTeamKey", "FromMonth", "Event", "TargetFollows",
+                                                         "Channel", "VacantSeatKey", "_Seq", "_Id"))
+    rng = lambda c: f"${c}$2:${c}${A_LAST}"
+    _unlock(ws, ASSIGN_SHEET_COLS, ASSIGN_INPUT, A_LAST)
+    for row in range(2, A_LAST + 1):
+        ws[f"{F}{row}"].number_format = "@"
+        ws[f"{N}{row}"] = f'=IF(${K}{row}="","",IFERROR(INDEX({P_NAMES},MATCH(${K}{row},{P_KEYS},0)),"?? not in People"))'
+        ws[f"{SQ}{row}"] = f'=IF(${K}{row}="","",IFERROR(VALUE(LEFT(${F}{row},4))*12+VALUE(MID(${F}{row},6,2))-1,""))'
+        ws[f"{ID}{row}"] = f'=IF(${SQ}{row}="","",${K}{row}&"|"&${SQ}{row})'
+        earlier = (f'INDEX({rng(CH)},MATCH(${K}{row}&"|"&_xlfn.MAXIFS({rng(SQ)},{rng(K)},${K}{row},{rng(SQ)},"<"&${SQ}{row},{rng(CH)},"<>"),{rng(ID)},0))')
+        people_channel = f'IFERROR(INDEX(People!$F$2:$F${LAST},MATCH(${K}{row},{P_KEYS},0))&"","")'
+        ws[f"{C('_Chan')}{row}"] = (f'=IF(OR(${K}{row}="",${E}{row}="Left"),"",IF(${CH}{row}<>"",${CH}{row},IFERROR({earlier},{people_channel})))')
+        ws[f"{C('_Issues')}{row}"] = (
+            f'=IF(${K}{row}="","",CONCATENATE('
+            f'IF(COUNTIF({P_KEYS},${K}{row})=0,"SalespersonKey not in People; ",""),'
+            f'IF(${SQ}{row}="","FromMonth must be YYYY-MM; ",""),'
+            f'IF(ISNA(MATCH(${E}{row},{{"Join","Transfer","Change","Left"}},0)),"Event must be Join, Transfer, Change or Left; ",""),'
+            f'IF(AND(${TF}{row}<>"",${TF}{row}<>"Yes",${TF}{row}<>"No"),"TargetFollows must be Yes or No; ",""),'
+            f'IF(AND(${E}{row}<>"Left",${TM}{row}=""),"needs a SalesTeamKey; ",""),'
+            f'IF(AND(${E}{row}="Left",${TM}{row}<>""),"a Left row has no team; ",""),'
+            f'IF(AND(${TM}{row}<>"",COUNTIF(Org!${_col(ORG_COLS, "TeamKey")}$2:${_col(ORG_COLS, "TeamKey")}${LAST},${TM}{row})=0),"team not in Org; ",""),'
+            f'IF(COUNTIFS({rng(K)},${K}{row},{rng(F)},${F}{row})>1,"two rows for this person in the same month; ",""),'
+            f'IF(AND(${TF}{row}="No",${V}{row}="",OR(${E}{row}="Transfer",${E}{row}="Left")),"TargetFollows = No: run structure_model.py build; ",""),'
+            f'IF(AND(${TF}{row}="No",${E}{row}<>"Transfer",${E}{row}<>"Left"),"TargetFollows = No only on Transfer or Left; ",""),'
+            f'IF(AND(${CH}{row}<>"",COUNTIF(channel!$B$2:$B$50,${CH}{row})=0),"Channel not in sheet channel; ","")))')
+        ws[f"{C('RowCheck')}{row}"] = f'=IF(${K}{row}="","",IF(${C("_Issues")}{row}="","OK","ERROR: "&${C("_Issues")}{row}))'
+    _status_formats(ws, C("RowCheck"), A_LAST)
+    for n in ("_Issues", "_Seq", "_Id", "_Chan"):
+        ws.column_dimensions[C(n)].hidden = True
+    ws.auto_filter.ref = f"A1:{C('RowCheck')}{max(2, len(a) + 1)}"
+    _protect_edited(ws)
+
+
+def write_targets_sheet(wb, t: pd.DataFrame):
+    """Targets: the typed columns (yellow) and grey formulas showing what the ETL derives for each row."""
+    ws = wb.create_sheet("Targets")
+    C = lambda n: _col(TARGET_SHEET_COLS, n)
+    _header(ws, TARGET_SHEET_COLS, {"Target_Revenue": 15, "Target_Volume": 13, "Salesperson": 22, "SalesTeamKey": 15, "SalesTeam": 24,
+                                    "DistributionChannel": 16, "TargetDate": 11, "RowCheck": 44}, {
+        "Year": "Type Year, Month, SalespersonKey and the amounts. Everything grey is computed (the ETL computes the same).",
+        "SalespersonKey": "The person (or vacant seat 9001+). The team comes from Assignments for that month.",
+        "TargetLevel": "Salesperson. Director rows are generated (segment sums) -- never typed.",
+        "SalesTeamKey": "Formula: the person's team that month (Assignments).",
+        "DistributionChannel": "Formula: the person's channel that month (Assignments.Channel, else People).",
+        "RowCheck": "Formula: OK, or what is wrong with this row."})
+    for r in t.itertuples():
+        ws.append([r.Year, r.Month, r.SalespersonKey,
+                   *[None if pd.isna(v) else float(v) for v in (r.Target_Revenue, r.Target_Volume, r.ASP_LY, r.ASP_ThisYear)],
+                   r.TargetLevel or None])
+    key_dv = DataValidation(type="list", formula1=f"={P_KEYS}", allow_blank=True)
+    level_dv = DataValidation(type="list", formula1='"Salesperson"', allow_blank=True)
+    for dv, col in ((key_dv, "SalespersonKey"), (level_dv, "TargetLevel")):
+        ws.add_data_validation(dv)
+        dv.add(f"{C(col)}2:{C(col)}{T_LAST}")
+    Y, M, K, LV, SQ, AS, EV, OR = (C(n) for n in ("Year", "Month", "SalespersonKey", "TargetLevel", "_Seq", "_ASeq", "_Event", "_OrgRow"))
+    YM, TK = C("YearMonth"), C("SalesTeamKey")
+    org = lambda n: f"Org!${_col(ORG_COLS, n)}$2:${_col(ORG_COLS, n)}${LAST}"
+    _unlock(ws, TARGET_SHEET_COLS, ss.TARGET_TYPED, T_LAST)
+    for row in range(2, T_LAST + 1):
+        hit = f'MATCH(${K}{row}&"|"&${AS}{row},{_a("_Id")},0)'
+        ws[f"{SQ}{row}"] = f'=IF(OR(${Y}{row}="",${M}{row}=""),"",${Y}{row}*12+${M}{row}-1)'
+        ws[f"{AS}{row}"] = f'=IF(${SQ}{row}="","",_xlfn.MAXIFS({_a("_Seq")},{_a("SalespersonKey")},${K}{row},{_a("_Seq")},"<="&${SQ}{row}))'
+        ws[f"{EV}{row}"] = f'=IF(N(${AS}{row})=0,"",IFERROR(INDEX({_a("Event")},{hit}),""))'
+        ws[f"{YM}{row}"] = f'=IF(${SQ}{row}="","",${Y}{row}&"-"&TEXT(${M}{row},"00"))'
+        ws[f"{C('TargetDate')}{row}"] = f'=IF(${SQ}{row}="","",DATE(${Y}{row},${M}{row},1))'
+        ws[f"{C('TargetDate')}{row}"].number_format = "yyyy-mm-dd"
+        ws[f"{C('Salesperson')}{row}"] = f'=IF(${K}{row}="","",IFERROR(INDEX({P_NAMES},MATCH(${K}{row},{P_KEYS},0)),"?? not in People"))'
+        ws[f"{TK}{row}"] = f'=IF(OR(${EV}{row}="",${EV}{row}="Left"),"",IFERROR(INDEX({_a("SalesTeamKey")},{hit})&"",""))'
+        ws[f"{C('DistributionChannel')}{row}"] = f'=IF(OR(${EV}{row}="",${EV}{row}="Left"),"",IFERROR(INDEX({_a("_Chan")},{hit})&"",""))'
+        ws[f"{OR}{row}"] = (f'=IF(${TK}{row}="","",IFERROR(MATCH(1,INDEX(({org("TeamKey")}=${TK}{row})*({org("ValidFrom")}<=${YM}{row})'
+                            f'*({org("ValidTo")}>=${YM}{row}),0),0),""))')
+        for out, src in (("SalesTeam", "TeamName"), ("Company", "Company"), ("City", "City"), ("SalesSegment", "Segment")):
+            ws[f"{C(out)}{row}"] = f'=IF(${OR}{row}="","",INDEX({org(src)},${OR}{row})&"")'
+        ws[f"{C('CompanyKey')}{row}"] = f'=IF(${OR}{row}="","",INDEX({org("CompanyKey")},${OR}{row}))'
+        ws[f"{C('RowCheck')}{row}"] = (
+            f'=IF(AND(${Y}{row}="",${M}{row}="",${K}{row}=""),"",IF(${SQ}{row}="","ERROR: Year and Month are required",'
+            f'IF(COUNTIF({P_KEYS},${K}{row})=0,"ERROR: SalespersonKey not in People",'
+            f'IF(AND(${LV}{row}<>"",${LV}{row}<>"Salesperson"),"ERROR: TargetLevel must be Salesperson (Director rows are generated)",'
+            f'IF(COUNTIFS(${Y}$2:${Y}${T_LAST},${Y}{row},${M}$2:${M}${T_LAST},${M}{row},${K}$2:${K}${T_LAST},${K}{row})>1,"ERROR: two rows for this person and month",'
+            f'IF(${EV}{row}="","ERROR: no Assignments row on or before this month",IF(${EV}{row}="Left","ERROR: target after Left",'
+            f'IF(${OR}{row}="","ERROR: no Org row of the team valid this month","OK"))))))))')
+        for n in ("Target_Revenue", "Target_Volume"):
+            ws[f"{C(n)}{row}"].number_format = "#,##0.00"
+    _status_formats(ws, C("RowCheck"), T_LAST)
+    for n in ("_Seq", "_ASeq", "_Event", "_OrgRow"):
+        ws.column_dimensions[C(n)].hidden = True
+    ws.freeze_panes = "D2"
+    ws.auto_filter.ref = f"A1:{C('RowCheck')}{max(2, len(t) + 1)}"
+    _protect_edited(ws)
 
 
 def write_org(wb, org: pd.DataFrame):
@@ -795,15 +960,29 @@ def write_checks(wb, tm_end: int, role_rows: int, results: list[tuple[str, str, 
     OT = f"OdooTeams!$B$2:$B${LAST}"
     detail = {name: details for name, _, details in results}
     checks = [
-        ("People: every row is OK (key unique, Status, LeftMonth, home team, channel)",
+        ("People: every row is OK (key unique, Seller, a team for Active people, channel)",
          f'=IF(COUNTIF({PR},"ERROR*")=0,"OK","ERROR")', "Filter People.RowCheck on ERROR; the text says what to fix.",
          [d for n in ("SalespersonKey is unique in People", "Status is Active, Inactive or Left", "Left has a LeftMonth (YYYY-MM)",
                       "Home TeamKey exists in Org", "Active people have a home team (managers and directors exempt)",
                       "ChannelKey is in sheet channel and matches DistributionChannel") for d in detail.get(n, [])]),
-        ("People warnings (home team vs latest target team, Inactive with targets)",
+        ("People warnings (Seller = No but has targets)",
          f'=IF(COUNTIF({PR},"WARNING*")=0,"OK","WARNING")', "Check the person's home team or status.",
          detail.get("Warning: home team differs from the latest target team (Active people)", [])
          + detail.get("Warning: a person with targets is Inactive", [])),
+        ("Assignments: every row is OK (key, FromMonth, Event, team, one row per person per month, TargetFollows applied)",
+         f'=IF(COUNTIF(Assignments!${_col(ASSIGN_SHEET_COLS, "RowCheck")}$2:${_col(ASSIGN_SHEET_COLS, "RowCheck")}${A_LAST},"ERROR*")=0,"OK","ERROR")',
+         "Filter Assignments.RowCheck on ERROR; the text says what to fix. TargetFollows = No: run structure_model.py build.",
+         [d for n, _, ds in results if n.startswith("Assignments") or n.startswith("No person in two teams") or n.startswith("TargetFollows")
+          for d in ds]),
+        ("Targets: every row is OK (an assignment that month, not after Left, one row per person per month, Org row)",
+         f'=IF(COUNTIF(Targets!${_col(TARGET_SHEET_COLS, "RowCheck")}$2:${_col(TARGET_SHEET_COLS, "RowCheck")}${T_LAST},"ERROR*")=0,"OK","ERROR")',
+         "Filter Targets.RowCheck on ERROR. No assignment: add a Join / Transfer row. After Left: move the rows to a vacant seat "
+         "(TargetFollows = No + build) or delete them.",
+         [d for n, _, ds in results if n.startswith("Targets") or n.startswith("Every target row") or n.startswith("No target after")
+          or n.startswith("Every target team has exactly one Org row valid in that month") for d in ds]),
+        ("Vacant seats (9001+) have no person: no Odoo user, no role",
+         f'=IF(SUMPRODUCT(ISNUMBER({U})*({U}>={VACANT_MIN_KEY}))=0,"OK","ERROR")', "Remove the Odoo user or the role from the vacant seat.",
+         detail.get("Vacant seats (9001+) have no person: no Odoo user, no role", [])),
         ("Every target team has exactly one Org row valid in each month with targets (sheet Target_Months)",
          f'=IF(COUNTIF(Target_Months!$E$2:$E${tm_end},"ERROR")=0,"OK","ERROR")',
          "Filter Target_Months on ERROR. 0 = no Org row covers that month: add a row or widen ValidFrom/ValidTo. 2+ = two rows overlap. "
@@ -845,40 +1024,54 @@ def write_checks(wb, tm_end: int, role_rows: int, results: list[tuple[str, str, 
 
 README = [
     ("Sales Target Structure", None),
-    ("What this file is", "The one file for sales people, teams and who owns which team, month by month (Team Leader, Manager, "
-     "Director). It replaces SalesTeam.xlsx. Targets are NOT entered here: they stay in sales_targets.xlsx (sheet Targets)."),
-    ("Sheets you edit", "People and Org. OdooUsers, OdooTeams, channel and segment rarely change (same columns as in SalesTeam.xlsx). "
-     "Everything else is read-only and rebuilt by the script."),
+    ("What this file is", "The ONE file for sales people, teams, who owns which team (Team Leader, Manager, Director) and the "
+     "monthly targets. Every fact is typed once. Upload only this file: the ETL builds the target table from it. "
+     "sales_targets.xlsx is GENERATED from it (structure_model.py export) -- never edit that file."),
+    ("Sheets you edit", "People, Org, Assignments, Targets. OdooUsers, OdooTeams, channel and segment rarely change. "
+     "Yellow cells = you type. Grey cells = formulas or filled by the script (the sheets are protected so they can't be typed "
+     "over). RowCheck says OK or what is wrong. To remove a row, clear its yellow cells."),
+    ("Where each fact lives", "Team membership and channel by month: Assignments. Amounts: Targets (Year, Month, SalespersonKey, "
+     "Target_Revenue, Target_Volume, ASP_LY, ASP_ThisYear). Team name / company / city / segment / leader / manager / director: Org. "
+     "Name, Seller, today's channel: People. People.TeamKey, Status and LeftMonth are computed from Assignments."),
+    ("Assignments rule", "A person's team for a month = their latest Assignments row with FromMonth <= that month. Events: Join "
+     "(first team, or back after Left), Transfer (another team), Change (same team, new channel), Left (FromMonth = the first "
+     "month they are gone; LeftMonth = the month before). Channel blank = unchanged."),
+    ("HOW TO 1 - change a target", "Targets sheet: find the row (filter Year, Month, SalespersonKey) and type the new "
+     "Target_Revenue (and Target_Volume / ASP). A new month: add a row with Year, Month, SalespersonKey and the amounts. Nothing "
+     "else: team, company, city, segment and channel fill in. The Director rows update by themselves."),
+    ("HOW TO 2 - move a person", "Assignments: add a row: SalespersonKey, the new SalesTeamKey, FromMonth = first month in the new "
+     "team, Event = Transfer (Channel only if it changes). TargetFollows = Yes (default): their target rows go with them (from "
+     "FromMonth their targets count in the new team). TargetFollows = No: run build -- their targets from FromMonth stay in the old "
+     "team on a new vacant seat (9001+), and they start with no target in the new team; add their new rows in Targets when known."),
+    ("HOW TO 3 - a person leaves + replacement", "Assignments: add a row: SalespersonKey, Event = Left, FromMonth = the first "
+     "month they are gone, SalesTeamKey blank. Their targets from that month on must go: TargetFollows = No + build moves them to "
+     "a vacant seat in their team (or delete those Targets rows). Replacement: add the new person in People (next free key), a "
+     "Join row in Assignments (their team, FromMonth, Channel), then in Targets replace the vacant seat key by the new person's "
+     "key for the months they cover."),
+    ("HOW TO 4 - a new joiner", "People: add SalespersonKey (next free key), Name, Seller = Yes, DistributionChannel + ChannelKey "
+     "(and their Odoo user in OdooUsers). Assignments: one Join row (SalesTeamKey, FromMonth, Channel). Targets: one row per month."),
+    ("Seller (People)", "Yes = a real salesperson. No = not a salesperson (admin, back office, placeholder): Status Inactive; their "
+     "Odoo sales count in company and channel totals but never as a person."),
     ("Roll-up rule", "Salesperson -> Team Leader -> Manager -> Director. A team reports to its Team Leader. No leader: to its Manager. "
      "No manager: straight to the Director. Team Leader and Manager are optional; every team with targets needs a Director."),
     ("Scope target", "A leader / manager / director owns the Salesperson targets of every team they hold a role on in that month. "
      "Their own quota (their Salesperson rows) is part of that scope, never added on top: Scope = Own quota + Team excl. own."),
-    ("Status (People)", "Active = a real salesperson. Inactive = not a salesperson (admin, back office, placeholder): their Odoo sales "
-     "count in company and channel totals but never as a person. Left = a former salesperson: LeftMonth (YYYY-MM) is required, history is kept."),
-    ("Home team (People.TeamKey)", "The team the person sells in now. Directors and managers may leave it blank. "
-     "Targets carry their own team per month, so history never depends on this column."),
-    ("Yellow vs grey cells", "Yellow = you type. Grey = formulas, don't type over them. RowCheck says OK or what is wrong."),
-    ("Assign a leader, manager or director", "Org sheet: on the team's current row, pick the person's key in TeamLeaderKey, ManagerKey "
-     "or DirectorKey (dropdown from People). The name appears on the right. One manager can be on many rows."),
-    ("Change or end a role (keeps history)", "1) On the current row, set ValidTo to the last month of the old setup (e.g. 2026-06). "
-     "2) Copy the row, set ValidFrom = the next month (2026-07), ValidTo = 9999-12, and change the people. "
-     "Never overwrite an old row: past months must keep who owned them."),
-    ("A new person", "Add a row to People: SalespersonKey (next free key), Name, TeamKey, Status, DistributionChannel + ChannelKey. "
-     "If they sell in Odoo, add their Odoo user in OdooUsers. A person who leaves: Status = Left and LeftMonth = their last month."),
-    ("A new team", "Add a row to Org with a Director. Re-running the script also appends new teams it finds in sales_targets.xlsx "
-     "(director by segment; check them)."),
-    ("Vacant seats", "Keys 9001+ are vacant seats, not people. Their targets count in the team's scope with 0 sales. They can't hold a role."),
-    ("Dates", "ValidFrom, ValidTo and LeftMonth are YYYY-MM text, both months included. 9999-12 means still valid."),
+    ("Change or end a role (Org)", "1) On the current row, set ValidTo to the last month of the old setup (e.g. 2026-06). "
+     "2) Copy the row, set ValidFrom = the next month (2026-07), ValidTo = 9999-12, and change the people. Never overwrite an old row."),
+    ("Vacant seats", "Keys 9001+ are vacant seats, not people: their targets count in the team's scope with 0 sales. They never "
+     "hold a role or an Odoo user."),
+    ("Dates", "FromMonth, ValidFrom, ValidTo and LeftMonth are YYYY-MM text, both months included. 9999-12 means still valid."),
     ("Checks", "Every result on the Checks sheet must be OK (warnings are for you to look at)."),
-    ("Rebuild the read-only sheets", "python Input/tools/structure_model.py build Input/sales_targets.xlsx Input/Sales_Target_Structure.xlsx "
-     "(close Excel first; your rows are kept, a backup goes to Input/_backup)."),
+    ("Rebuild / export", "python Input/tools/structure_model.py build Input/Sales_Target_Structure.xlsx (close Excel first; your rows "
+     "are kept, a backup goes to Input/_backup). Then, for the copy the ETL fallback reads: python Input/tools/structure_model.py "
+     "export Input/Sales_Target_Structure.xlsx Input/sales_targets.xlsx"),
 ]
 
 
 def write_readme(wb):
     ws = wb.create_sheet("README", 0)
-    ws.column_dimensions["A"].width = 34
-    ws.column_dimensions["B"].width = 120
+    ws.column_dimensions["A"].width = 38
+    ws.column_dimensions["B"].width = 130
     for i, (a, b) in enumerate(README, start=1):
         ws.cell(i, 1, a).font = Font(bold=True, size=14 if b is None else 11)
         if b:
@@ -887,38 +1080,49 @@ def write_readme(wb):
     _protect(ws)
 
 
-def write_workbook(out: Path, t: pd.DataFrame, s: dict[str, pd.DataFrame]):
-    if (out.parent / f"~${out.name}").exists():
-        sys.exit(f"{out.name} looks open in Excel (~$ lock file). Close it and run again.")
+def _backup(out: Path):
     if out.exists():
         backup = out.parent / "_backup" / f"{out.stem}_{datetime.now():%Y%m%d_%H%M%S}{out.suffix}"
         backup.parent.mkdir(exist_ok=True)
         shutil.copy2(out, backup)
         print(f"backup: {backup}")
+
+
+def write_workbook(out: Path, s: dict[str, pd.DataFrame]):
+    if (out.parent / f"~${out.name}").exists():
+        sys.exit(f"{out.name} looks open in Excel (~$ lock file). Close it and run again.")
+    _backup(out)
     s = dict(s)
     s["People"] = s["People"].sort_values("SalespersonKey", kind="stable").reset_index(drop=True)
+    s["Assignments"] = s["Assignments"].sort_values(["SalespersonKey", "FromMonth", "SheetRow"], kind="stable").reset_index(drop=True)
+    s["Assignments"]["SheetRow"] = range(2, len(s["Assignments"]) + 2)
+    t = targets_frame(s)
     view = role_view(s["People"], s["Org"])
     wb = Workbook()
     wb.remove(wb.active)
     write_readme(wb)
     write_people(wb, s["People"], latest_target_team(t))
     write_org(wb, s["Org"])
+    write_assignments(wb, s["Assignments"])
+    write_targets_sheet(wb, s["Targets"])
     write_org_view(wb, t, s)
     write_targets_by_person(wb, t, s)
     write_role_view(wb, view)
     tm_end = write_target_months(wb, t)
-    write_checks(wb, tm_end, len(view), run_checks(t, s))
+    write_checks(wb, tm_end, len(view), run_checks(t, s) + ss.checks(model_sheets(s)))
     write_passthrough(wb, s)
-    wb.active = wb.sheetnames.index("Org")
+    wb.calculation.fullCalcOnLoad = True
+    wb.active = wb.sheetnames.index("Assignments")
     wb.save(out)
-    print(f"wrote {out}: {len(s['People'])} people, {len(s['Org'])} Org rows, {len(view)} role rows")
+    print(f"wrote {out}: {len(s['People'])} people, {len(s['Org'])} Org rows, {len(s['Assignments'])} assignments, "
+          f"{len(s['Targets'])} target rows, {len(view)} role rows")
 
 
-def check(targets_path: str, structure_path: str) -> int:
-    t = read_targets(targets_path)
+def check(structure_path: str) -> int:
     s = read_structure(structure_path)
+    t = targets_frame(s)
     worst = 0
-    for name, result, details in run_checks(t, s):
+    for name, result, details in run_checks(t, s) + ss.checks(model_sheets(s)):
         print(f"[{result:7}] {name}")
         for d in details[:20]:
             print(f"            {d}")
@@ -943,20 +1147,105 @@ def check(targets_path: str, structure_path: str) -> int:
     return worst
 
 
+def export(structure_path: str, out_path: str) -> int:
+    s = ss.read(structure_path)
+    problems = ss.errors(s)
+    if problems:
+        print("not exported, fix these first:\n  " + "\n  ".join(problems[:40]))
+        return 1
+    t = ss.build_targets(s)
+    out = Path(out_path)
+    if (out.parent / f"~${out.name}").exists():
+        sys.exit(f"{out.name} looks open in Excel (~$ lock file). Close it and run again.")
+    _backup(out)
+    ss.write_targets(t, out)
+    print(f"wrote {out}: {len(t)} rows; " + "; ".join(
+        f"{y} {lv} {v:,.2f}" for (y, lv), v in t.groupby(["Year", "TargetLevel"])["Target_Revenue"].sum().items()))
+    return 0
+
+
+COMPARE_KEY = ["Year", "Month", "TargetLevel", "SalespersonKey"]
+NUMBERS = ["Target_Revenue", "Target_Volume", "ASP_LY", "ASP_ThisYear"]
+STRICT_TEXT = ["SalesTeamKey", "DistributionChannel", "Salesperson", "Company", "SalesSegment", "Currency", "YearMonth"]
+SOFT_TEXT = ["SalesTeam", "City"]  # 2025 rows had trailing spaces / blanks; the loader trims and fills blanks from Org
+
+
+def compare(new_path: str, ref_path: str) -> int:
+    """Cell by cell on COMPARE_KEY. Exit 1 when a row, key, team, channel or Salesperson amount differs. Director rows
+    (validation only, never in a total) may differ by less than 1 LYD, the ETL's own tolerance."""
+    new, ref = (pd.read_excel(p, sheet_name="Targets") for p in (new_path, ref_path))
+    bad = 0
+    print(f"rows: new {len(new)}, reference {len(ref)}; columns {'same' if list(new.columns) == list(ref.columns) else 'DIFFERENT'}")
+    if list(new.columns) != list(ref.columns):
+        print(f"  new {list(new.columns)}\n  ref {list(ref.columns)}")
+        bad += 1
+    for name, frame in (("new", new), ("reference", ref)):
+        dup = frame.duplicated(COMPARE_KEY).sum()
+        if dup:
+            print(f"  {name}: {dup} duplicate keys")
+            bad += 1
+    m = ref.merge(new, on=COMPARE_KEY, how="outer", suffixes=("_ref", "_new"), indicator=True)
+    only = m[m["_merge"].ne("both")]
+    if len(only):
+        print(f"  rows in one file only: {len(only)}")
+        print(only[COMPARE_KEY + ["_merge"]].head(20).to_string())
+        bad += 1
+    both = m[m["_merge"].eq("both")]
+    show = lambda v: "" if pd.isna(v) else str(v)
+    for col in [c for c in ref.columns if c not in COMPARE_KEY]:
+        a, b = both[f"{col}_ref"], both[f"{col}_new"]
+        if col in NUMBERS or col == "CompanyKey":
+            x, y = pd.to_numeric(a, errors="coerce"), pd.to_numeric(b, errors="coerce")
+            differ = ~((x == y) | (x.isna() & y.isna()))
+            director = both["TargetLevel"].astype(str).str.lower().eq("director")
+            small = differ & director & ((x - y).abs() < 1)
+            for r in both[small].itertuples():
+                print(f"  note: Director check row {r.Year}-{r.Month:02d} {getattr(r, 'SalesSegment_ref')} {col}: reference "
+                      f"{getattr(r, col + '_ref'):,.2f}, generated {getattr(r, col + '_new'):,.2f} (= the exact sum of its people)")
+            differ = differ & ~small
+        elif col == "TargetDate":
+            differ = pd.to_datetime(a) != pd.to_datetime(b)
+        else:
+            raw = a.map(show) != b.map(show)
+            differ = a.map(show).str.strip() != b.map(show).str.strip()
+            if col in SOFT_TEXT:
+                cosmetic = raw & ~differ
+                filled = differ & a.map(show).str.strip().eq("")
+                if cosmetic.any() or filled.any():
+                    pairs = both[cosmetic | filled][[f"{col}_ref", f"{col}_new"]].drop_duplicates().values.tolist()
+                    print(f"  note: {col}: {int(cosmetic.sum())} trailing-space fixes, {int(filled.sum())} blanks filled from Org: {pairs}")
+                differ = differ & ~filled
+            elif raw.any() and not differ.any():
+                print(f"  note: {col}: {int(raw.sum())} trailing-space fixes")
+        if differ.any():
+            bad += 1
+            print(f"  DIFFERENT {col}: {int(differ.sum())} rows")
+            print(both[differ][COMPARE_KEY + [f"{col}_ref", f"{col}_new"]].head(15).to_string())
+    for name, frame in (("reference", ref), ("new", new)):
+        sp = frame[frame["TargetLevel"].astype(str).str.lower().eq("salesperson")]
+        print(f"  {name}: Salesperson totals " + "; ".join(f"{y} {v:,.2f}" for y, v in sp.groupby("Year")["Target_Revenue"].sum().items())
+              + f"; rows {len(sp)}; people {sp['SalespersonKey'].nunique()}; teams {sp['SalesTeamKey'].nunique()}")
+    print("IDENTICAL (amounts, keys, teams, channels)" if not bad else f"{bad} difference group(s)")
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    if cmd == "migrate" and len(sys.argv) == 5:
-        targets = read_targets(sys.argv[2])
-        sheets, notes = migrate(targets, sys.argv[3], sys.argv[4])
-        print("\n".join(notes) or "no changes to SalesTeam.xlsx values")
-        write_workbook(Path(sys.argv[4]), targets, sheets)
-        sys.exit(check(sys.argv[2], sys.argv[4]))
-    if cmd == "build" and len(sys.argv) == 4:
-        targets = read_targets(sys.argv[2])
-        sheets, added = append_new(targets, read_structure(sys.argv[3]))
-        print(f"added people: {added['people'] or 'none'}; added teams: {added['teams'] or 'none'}")
-        write_workbook(Path(sys.argv[3]), targets, sheets)
-        sys.exit(check(sys.argv[2], sys.argv[3]))
-    if cmd == "check" and len(sys.argv) == 4:
-        sys.exit(check(sys.argv[2], sys.argv[3]))
+    cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    if cmd == "migrate-assignments" and len(args) == 2:
+        structure = read_structure(args[1])
+        if "Assignments" in structure:
+            sys.exit(f"{args[1]} already has an Assignments sheet.")
+        write_workbook(Path(args[1]), migrate_assignments(read_targets(args[0]), structure))
+        sys.exit(check(args[1]))
+    if cmd == "build" and len(args) == 1:
+        sheets, notes = apply_target_follows(read_structure(args[0]))
+        print("\n".join(notes) or "no TargetFollows = No rows to apply")
+        write_workbook(Path(args[0]), sheets)
+        sys.exit(check(args[0]))
+    if cmd == "export" and len(args) == 2:
+        sys.exit(export(*args))
+    if cmd == "compare" and len(args) == 2:
+        sys.exit(compare(*args))
+    if cmd == "check" and len(args) == 1:
+        sys.exit(check(args[0]))
     sys.exit(__doc__)
