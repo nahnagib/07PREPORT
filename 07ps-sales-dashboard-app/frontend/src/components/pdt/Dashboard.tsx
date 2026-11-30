@@ -22,8 +22,8 @@ type Drill =
 
 const KPI_LABEL: Record<KpiKey, string> = {
   total: 'Total products',
-  inMarket: 'In market',
-  active: 'Active',
+  inMarket: 'Launched',
+  active: 'In Progress',
   planned: 'Planned',
   onTrack: 'On track',
   needAttention: 'Need attention',
@@ -128,7 +128,7 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
     <button
       key={key}
       type="button"
-      className={`${s.kpiBtn}${kpiActive(key) ? ` ${s.kpiBtnActive}` : ''}`}
+      className={`${s.kpiBtn}${key === 'inMarket' ? ` ${s.launchedKpi}` : ''}${kpiActive(key) ? ` ${s.kpiBtnActive}` : ''}`}
       aria-pressed={kpiActive(key)}
       onClick={() => setDrill(kpiActive(key) ? null : { kind: 'kpi', key })}
       data-testid={`pdt-kpi-${key}`}
@@ -164,8 +164,8 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
             </div>
             <div className={s.kpiRow} data-testid="pdt-kpi-portfolio">
               {kpi('total', d.kpis.total, 'neutral')}
-              {kpi('inMarket', d.kpis.inMarket, 'success', 'Launched')}
-              {kpi('active', d.kpis.active, 'neutral', 'Target within 12 months')}
+              {kpi('inMarket', d.kpis.inMarket, 'success', 'Already In Market')}
+              {kpi('active', d.kpis.active, 'neutral', 'To be launched within 12 months')}
               {kpi('planned', d.kpis.planned, 'neutral', `No date ${d.kpis.plannedNoDate} · >12 months ${d.kpis.plannedBeyond} · Date passed ${d.kpis.plannedPassed}`)}
             </div>
             <div className={s.kpiRow3} data-testid="pdt-kpi-status">
@@ -182,7 +182,7 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
 
           <section className={s.card} data-testid="pdt-pipeline-card">
             <div className={s.cardHeadTight}>
-              <h2 className={s.cardTitle}>Development stage pipeline</h2>
+              <h2 className={s.cardTitle}>Development Stage</h2>
               <span className={s.hint}>Hover a stage for its products · click to open them</span>
             </div>
             <StagePipeline tiles={d.stageSummary.stages} totals={d.stageSummary.totals} selected={selected} onSelect={clickStage} />

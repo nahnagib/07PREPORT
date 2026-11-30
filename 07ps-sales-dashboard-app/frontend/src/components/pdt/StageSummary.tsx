@@ -25,7 +25,7 @@ export function StagePipeline({ tiles, totals, selected, onSelect }: {
   return (
     <div data-testid="pdt-pipeline">
       <p className={s.summaryTotals} data-testid="pdt-stage-totals">
-        <b>{totals.total}</b> products · <b>{totals.inPipeline}</b> in pipeline · <b>{totals.inMarket}</b> in market
+        <b>{totals.total}</b> products · <b>{totals.inPipeline}</b> in progress · <b>{totals.inMarket}</b> in market
       </p>
       <div className={s.flow} role="list" aria-label="Pipeline stages">
         {tiles.map((t, i) => {

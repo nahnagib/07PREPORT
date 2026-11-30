@@ -133,7 +133,9 @@ describe('Product Development Plan dashboard', () => {
     respond(DASH);
     render(<PdpPage section="dashboard" />);
     const portfolio = await screen.findByTestId('pdt-kpi-portfolio');
-    for (const label of ['Total products', 'In market', 'Active', 'Planned']) expect(within(portfolio).getByText(label)).toBeTruthy();
+    for (const label of ['Total products', 'Launched', 'In Progress', 'Planned']) expect(within(portfolio).getByText(label)).toBeTruthy();
+    expect(within(screen.getByTestId('pdt-kpi-inMarket')).getByText('Already In Market')).toBeTruthy();
+    expect(within(screen.getByTestId('pdt-kpi-active')).getByText('To be launched within 12 months')).toBeTruthy();
     const n = (key: string) => Number(screen.getByTestId(`pdt-kpi-${key}`).querySelector('[aria-label] > div')!.textContent);
     expect(n('total')).toBe(3);
     expect(n('inMarket') + n('active') + n('planned')).toBe(n('total'));
@@ -149,7 +151,7 @@ describe('Product Development Plan dashboard', () => {
     fireEvent.click(within(screen.getByTestId('pdt-filters')).getByRole('button', { name: /Filters/ }));
     expect(screen.getByTestId('filter-bar-info').textContent).toMatch(/^Last Excel import: 18 Nov 2026/);
     // the stage pipeline: one line of totals, then a chevron per stage with count, share, overdue, readiness, next target
-    expect(screen.getByTestId('pdt-stage-totals').textContent).toBe('3 products · 2 in pipeline · 1 in market');
+    expect(screen.getByTestId('pdt-stage-totals').textContent).toBe('3 products · 2 in progress · 1 in market');
     const idea = screen.getByTestId('pdt-stage-IDEA');
     expect(idea.getAttribute('aria-label')).toBe('Idea: 1 products (33%)');
     expect(within(idea).getByText('1 overdue')).toBeTruthy();
@@ -158,7 +160,7 @@ describe('Product Development Plan dashboard', () => {
     // an empty stage still shows 0, without share or details
     expect(screen.getByTestId('pdt-stage-RESEARCH').textContent).toBe('Research0');
     expect(screen.queryByText('Product stage pipeline')).toBeNull();
-    expect(screen.getByText('Development stage pipeline')).toBeTruthy();
+    expect(screen.getByText('Development Stage')).toBeTruthy();
   });
 
   it('every KPI card opens its details table with the products behind it, and shows as active', { timeout: 15_000 }, async () => {
