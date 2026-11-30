@@ -11,8 +11,8 @@ Migration: `data/warehouse/migrations/0083_sales_hierarchy.sql` (undo: `data/war
 Salesperson  ->  Team Leader  ->  Manager  ->  Director
 ```
 
-- Every salesperson belongs to one **team** (`SalesTeamKey`) in a given month: the team of their Salesperson target
-  rows that month (`fact_salesperson_team_month`), else the team on their Odoo document.
+- Every salesperson belongs to one **team** (`SalesTeamKey`) in a given month: their `Assignments` row in effect that
+  month (which also gives their Salesperson target rows that month their team) (`fact_salesperson_team_month`), else the team on their Odoo document.
 - A team **may** have a Team Leader and **may** have a Manager. A team **always** has a Director.
 - One Manager can hold several teams; one Director covers many teams.
 - Leaders, Managers and Directors can also have their own Salesperson target rows (dual role).
@@ -30,7 +30,7 @@ A team reports to its **Team Leader**. With no leader, to its **Manager**. With 
 |---|---|
 | Active | A real salesperson. A Manager or Director may be Active with no home team. |
 | Inactive | Not a salesperson (admin, back office, placeholder). Their Odoo sales count in company and channel totals but never as a person (team -1). An Active person with no team is treated as Inactive, except for managers and directors. |
-| Left | A former salesperson. `LeftMonth` (YYYY-MM, the last month worked) is required. They keep their last team and channel, so their past documents still roll up there. |
+| Left | A former salesperson (a `Left` row in Assignments; `LeftMonth` = the month before its FromMonth, the last month worked). They keep their last team and channel, so their past documents still roll up there. |
 
 Vacant seats are keys **9001+**. They have targets (counted in the team's scope, with 0 sales) and can't hold a role.
 
@@ -97,33 +97,64 @@ Warnings (in the task details and the run log):
 
 The same checks are in the workbook's `Checks` sheet and in `python Input/tools/structure_model.py check ...`.
 
-## 8. Editing `Sales_Target_Structure.xlsx`
+## 8. Editing `Sales_Target_Structure.xlsx` (one file, 2026-11-30)
 
-The file replaces `SalesTeam.xlsx` (the ETL reads it when it is in the input folder or uploaded, else falls back to
-`SalesTeam.xlsx`). Targets are **not** entered here; they stay in `sales_targets.xlsx`.
+The file replaces `SalesTeam.xlsx` **and** `sales_targets.xlsx`: every fact is typed in exactly one place, and only this
+file is uploaded. `sales_targets.xlsx` is **generated** (`structure_model.py export`) and never edited.
 
-- **Sheets you edit:** `People` and `Org`. `OdooUsers`, `OdooTeams`, `channel`, `segment` rarely change (same columns
-  as SalesTeam.xlsx). Everything else (`Org_View`, `Targets_By_Person`, `Role_View`, `Target_Months`, `Checks`,
-  `README`) is rebuilt by the script. Yellow cells are typed, grey cells are formulas.
-- **Assign a leader, manager or director:** on the team's current Org row, pick the key in `TeamLeaderKey`,
-  `ManagerKey` or `DirectorKey` (dropdown from People). The name appears next to it. One manager can be on many rows.
-- **Change or end a role (keeps history):** set `ValidTo` on the current row to the last month of the old setup (e.g.
-  `2026-06`), copy the row, set `ValidFrom` to the next month (`2026-07`), `ValidTo = 9999-12`, change the people.
-  Never overwrite an old row.
-- **A new person:** add a People row (next free key, Name, TeamKey, Status, DistributionChannel + ChannelKey). If they
-  sell in Odoo, add their Odoo user in `OdooUsers`.
-- **A person leaves:** Status = Left and LeftMonth = the last month worked. Keep their TeamKey.
-- **A new team:** add an Org row with a Director. Re-running the script also appends teams it finds in
-  `sales_targets.xlsx` (director by segment; check them).
-- **Dates:** ValidFrom, ValidTo and LeftMonth are YYYY-MM text, both months included; `9999-12` = still valid.
-- **Rebuild the read-only sheets** (close Excel first; your rows are kept, a backup goes to `Input/_backup`):
+| Fact | Typed in |
+|---|---|
+| Team membership and channel by month | `Assignments` (SalespersonKey, SalesTeamKey, FromMonth, Event, TargetFollows, Channel, Notes) |
+| Target amounts | `Targets` (Year, Month, SalespersonKey, Target_Revenue, Target_Volume, ASP_LY, ASP_ThisYear, TargetLevel) |
+| Team name, company, city, segment, leader / manager / director | `Org` (one row per team per validity period) |
+| Name, Seller (Yes / No), today's channel | `People` |
 
-  ```
-  python Input/tools/structure_model.py build Input/sales_targets.xlsx Input/Sales_Target_Structure.xlsx
-  python Input/tools/structure_model.py check Input/sales_targets.xlsx Input/Sales_Target_Structure.xlsx
-  ```
+Computed, never typed (grey, protected): `People.TeamKey / Status / LeftMonth`; every target row's Salesperson,
+YearMonth, TargetDate, SalesTeamKey, SalesTeam, Company, CompanyKey, City, SalesSegment, DistributionChannel; the
+`TargetLevel = Director` rows (per month and segment B2B / B2C from 2026: the segment's Salesperson total, owned by the
+Org DirectorKey). Code: `data/etl/src/core/sales_structure.py`; the script and the ETL use the same module.
 
-Every check must be OK before the file is uploaded.
+**Rules.** A person's team (and channel) in a month = their latest `Assignments` row with FromMonth <= that month.
+Events: `Join` (first team, or back after Left), `Transfer` (another team), `Change` (same team, new channel), `Left`
+(FromMonth = the first month gone; LeftMonth = the month before). Channel blank = unchanged. Status = Left after a Left
+row, else Inactive when Seller = No, else Active. `TargetFollows = No` on a Transfer / Left row: `build` creates the next
+vacant seat (9001+) in the old team from FromMonth and moves the person's target rows from FromMonth to it (the seat key
+is written in `VacantSeatKey`, so build never applies it twice); the person starts with no target in the new team.
+
+**How-tos** (also on the README sheet):
+
+1. **Change a target:** in `Targets`, type the new amounts on the row (or add a row: Year, Month, SalespersonKey,
+   amounts). Team, company, city, segment and channel fill in; the Director rows follow.
+2. **Move a person:** add an `Assignments` row: SalespersonKey, new SalesTeamKey, FromMonth, Event = Transfer
+   (Channel only if it changes). TargetFollows = Yes: their targets go with them. TargetFollows = No: run `build`; their
+   targets from FromMonth stay in the old team on a vacant seat and they start with none in the new team.
+3. **A person leaves + replacement:** `Assignments` row with Event = Left and FromMonth = the first month gone (no team).
+   Their targets from that month: TargetFollows = No + `build` moves them to a vacant seat (or delete those rows). The
+   replacement: a People row (next free key), a Join row in Assignments, then in `Targets` replace the vacant seat key
+   by the new key for the months they cover.
+4. **A new joiner:** People row (key, Name, Seller = Yes, DistributionChannel + ChannelKey, and their Odoo user in
+   `OdooUsers`), one Join row in `Assignments`, their rows in `Targets`.
+
+Org edits are unchanged: assign a leader / manager / director on the team's current row; to change a role, set
+`ValidTo` on the current row and add a new row from the next month (never overwrite history). Dates are YYYY-MM text.
+
+**Checks** (the `Checks` sheet, `structure_model.py check`, and refused at upload / run time): every target row has an
+assignment for its month; no person in two teams in the same month; no target after Left; vacant seats have no Odoo
+user or role; one target row per person per month; TargetFollows = No applied; plus the People / Org checks.
+
+```
+python Input/tools/structure_model.py build  Input/Sales_Target_Structure.xlsx      # close Excel first; backup in Input/_backup
+python Input/tools/structure_model.py check  Input/Sales_Target_Structure.xlsx
+python Input/tools/structure_model.py export Input/Sales_Target_Structure.xlsx Input/sales_targets.xlsx
+python Input/tools/structure_model.py compare Input/sales_targets.xlsx <previous sales_targets.xlsx>
+```
+
+**How the ETL reads it.** When the structure file has the `Assignments` and `Targets` sheets, a run reads a value-only
+copy of it (People.TeamKey / Status / LeftMonth computed, because a script-saved workbook has no cached formula values)
+and a `sales_targets.xlsx` generated from it (`config.input_check.run_input_path` -> `core.sales_structure.materialize`,
+cached per file and month in `ETL_STRUCTURE_CACHE_DIR`, default the temp folder). `TargetsLoader`, conform and the
+hierarchy are unchanged. A file with an ERROR is refused at upload (Admin -> Input Files) and fails the run. Without
+those sheets the files are read as before.
 
 ## 9. Deploy
 

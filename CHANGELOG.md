@@ -6,6 +6,21 @@ actually landed in git history plus what's currently uncommitted.
 
 ## [Unreleased]
 
+### Changed (Sales_Target_Structure.xlsx is the one file for teams and targets, 2026-11-30)
+- New sheet **Assignments** (SalespersonKey, SalesTeamKey, FromMonth, Event Join / Transfer / Change / Left,
+  TargetFollows, Channel): the only place for team membership and the channel by month. People.TeamKey / Status /
+  LeftMonth are computed from it (People.Seller Yes / No replaces typing Inactive).
+- Sheet **Targets** moved into the file with typed columns only (Year, Month, SalespersonKey, amounts, TargetLevel); the
+  team, company, city, segment, channel and the Director rows are computed. `sales_targets.xlsx` is generated
+  (`structure_model.py export`), never edited.
+- The ETL reads the structure file only (`core.sales_structure`, `config.input_check.run_input_path`): a value-only copy
+  and the generated targets, same 19-column layout, so TargetsLoader / conform / hierarchy are unchanged. An upload or a
+  run with an ERROR check is refused.
+- `TargetFollows = No` (structure_model.py build): the person's remaining targets stay in the old team on a new vacant
+  seat (9001+).
+- Pre-filled from the 2026-11-30 files: 100 assignments; the generated sales_targets.xlsx equals the previous one on every
+  amount, key, team and channel (2025 = 119,535,275.00, 2026 = 169,164,532.94).
+
 ### Added (Product Lifecycle: click a segment to filter the page, 2026-11-24, round 3)
 - A click on a Pareto bar, its x-axis label, its legend item or its pill selects that segment; Ctrl / Cmd + click adds or
   removes more; clicking the only selected segment clears it. Every other visual (KPI cards, Product Detail grid and its

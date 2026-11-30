@@ -1,3 +1,29 @@
+# Deploy notes: one file for teams and targets -- Sales_Target_Structure.xlsx (2026-11-30)
+
+No migration. Rebuild and restart **etl-api / etl-worker** (new `core/sales_structure.py`, `config/input_check.py`).
+Order: deploy the code FIRST, then upload the new `Sales_Target_Structure.xlsx` (Admin -> Input Files). The old
+code would read the new file's People.TeamKey / Status as blank formula cells; the new code reads a value-only copy.
+
+1. Deploy the ETL code (main, commits 51811d1..).
+2. Upload `Input/Sales_Target_Structure.xlsx` (it now holds Assignments + Targets; the upload is refused on any ERROR
+   check). `sales_targets.xlsx` is no longer read while the structure file has a Targets sheet; uploading the
+   generated copy is optional (it stays the fallback).
+3. Run **Full Refresh**. Expect: fact_sales_targets 645 rows, 2025 = 119,535,275.00, 2026 Salesperson =
+   169,164,532.94; the only value change is the generated Director check row 2026-12 B2C (4,696,756.64 = the exact
+   sum of its people, was typed 4,696,756.70; Director rows never enter a total).
+4. Roll back: upload the previous `Sales_Target_Structure.xlsx` + `sales_targets.xlsx` (Input/_backup, 2026-11-30
+   12:59) -- without an Assignments sheet the ETL reads both files as before.
+
+Editing from now on: README sheet / docs/sales-targets-hierarchy-model.md section 8 (4 how-tos).
+
+Local proof (127.0.0.1 powerBI_Data, 2026-11-30): `sales_full` on the previous two files, then on the new one file
+(same code, same Odoo): fact_sales_targets, dim_salesperson, dim_sales_team, dim_sales_team_period, fact_org_month,
+fact_sales_scope_targets, fact_salesperson_team_month and both Odoo maps identical row for row, except that one
+Director check row. ETL tests: 725 passed (+ the new ones); the only failure is the Windows-only case test in
+test_input_check.py (it existed before).
+
+---
+
 # Deploy notes: sales target period collision (2026-11-26)
 
 Rebuild and restart **etl-api / etl-worker** with the updated ETL source, then run **Full Refresh**.
