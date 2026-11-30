@@ -7,7 +7,7 @@ from urllib.parse import quote_plus
 
 from dotenv import load_dotenv
 
-from config.input_check import DEFAULT_INPUT_DIR, DEFAULT_OUTPUT_DIR, effective_input_path, env_dir
+from config.input_check import DEFAULT_INPUT_DIR, DEFAULT_OUTPUT_DIR, effective_input_path, env_dir, run_input_path
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
@@ -64,16 +64,19 @@ class Settings:
         return self.output_dir / self.inventory_validation_file
 
     # Every input file: the copy an admin uploaded in the ETL Control Center (ETL_INPUT_UPLOAD_DIR) wins over the input
-    # folder's (config.input_check.effective_input_path).
+    # folder's (config.input_check.effective_input_path). With the one-file layout (2026-11-30) the targets and the org
+    # file are the copies generated from Sales_Target_Structure.xlsx (config.input_check.run_input_path).
     @property
     def targets_path(self) -> Path:
-        return effective_input_path(self.input_dir, "sales_targets.xlsx")
+        return run_input_path(self.input_dir, "sales_targets.xlsx")
 
     @property
     def sales_team_path(self) -> Path:
         # the org file: Sales_Target_Structure.xlsx (2026-11-29) when present, else SalesTeam.xlsx
         structure = effective_input_path(self.input_dir, "Sales_Target_Structure.xlsx")
-        return structure if structure.is_file() else effective_input_path(self.input_dir, "SalesTeam.xlsx")
+        if structure.is_file():
+            return run_input_path(self.input_dir, "Sales_Target_Structure.xlsx")
+        return effective_input_path(self.input_dir, "SalesTeam.xlsx")
 
     @property
     def offdays_path(self) -> Path:

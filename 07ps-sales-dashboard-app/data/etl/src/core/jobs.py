@@ -262,10 +262,11 @@ def build_org_dims(ctx: RunContext) -> TaskResult:
 
 
 def _target_sheet(ctx: RunContext) -> pd.DataFrame | None:
-    """Sheet Targets of sales_targets.xlsx (the admin upload first), None when the file is not there."""
-    from config.input_check import effective_input_path
+    """Sheet Targets of sales_targets.xlsx (the admin upload first; generated from Sales_Target_Structure.xlsx when that
+    has a Targets sheet), None when the file is not there."""
+    from config.input_check import run_input_path
 
-    path = effective_input_path(ctx.config.input_dir, "sales_targets.xlsx")
+    path = run_input_path(ctx.config.input_dir, "sales_targets.xlsx")
     return pd.read_excel(path, sheet_name="Targets") if path.is_file() else None
 
 

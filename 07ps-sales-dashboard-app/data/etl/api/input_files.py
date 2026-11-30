@@ -37,6 +37,7 @@ from config.input_check import (
     admin_upload_dir,
     effective_input_path,
     env_dir,
+    has_sheets,
     resolve_dir,
 )
 
@@ -127,6 +128,21 @@ def _parse_sales_team(path: Path) -> dict[str, int]:
     return {"active_salespersons": len(org.people_active), "teams": len(org.teams)}
 
 
+def _parse_structure(path: Path) -> dict[str, int]:
+    """Sales_Target_Structure.xlsx: with the one-file layout (Assignments + Targets, 2026-11-30) the file is first
+    turned into what a run reads (core.sales_structure.materialize) -- every ERROR check refuses the upload -- and the
+    generated targets are parsed too."""
+    if not has_sheets(path, "Assignments", "Targets"):
+        return _parse_sales_team(path)
+    from core.sales_structure import StructureFileError, materialize
+
+    try:
+        made = materialize(path)
+    except StructureFileError as exc:
+        raise UploadRejected("Sales_Target_Structure.xlsx has errors (see the Checks sheet).", problems=exc.problems) from exc
+    return {**_parse_sales_team(made.structure), **_parse_targets(made.targets)}
+
+
 def _slots() -> dict[str, SlotSpec]:
     lt = _loaders()
     targets_optional = ("ChannelKey", "SalespersonKey")  # recomputed by the pipeline, absent from the live file
@@ -185,7 +201,7 @@ def _slots() -> dict[str, SlotSpec]:
                 SheetSpec(label="OdooUsers sheet", sheet_candidates=("OdooUsers",), required=("odoo_user_id", "SalespersonKey")),
                 SheetSpec(label="OdooTeams sheet", sheet_candidates=("OdooTeams",), required=("odoo_team_id", "SalesTeamKey")),
             ),
-            dry_parse=_parse_sales_team,
+            dry_parse=_parse_structure,
             must_have_rows=("active_salespersons", "teams"),
         ),
         SlotSpec(

@@ -7,6 +7,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from config.input_check import run_input_path
 from core import sales_structure as ss
 
 PEOPLE = pd.DataFrame({
@@ -109,3 +110,37 @@ def test_checks_catch_target_after_left_no_assignment_two_rows_and_unapplied_tar
     assert "TargetFollows = No is applied (VacantSeatKey filled by structure_model.py build)" in found
     with pytest.raises(ss.StructureFileError):
         ss.materialize(tmp_path / "bad.xlsx", tmp_path / "cache")
+
+
+def test_a_run_reads_the_value_copy_and_the_generated_targets(book):
+    from etl_platform.sources.excel import ExcelSource
+    from core import excel_inputs as xl
+    from sales_pipeline.legacy_transform import Logger, TargetsLoader
+
+    folder = book.parent
+    structure, targets = run_input_path(folder, "Sales_Target_Structure.xlsx"), run_input_path(folder, "sales_targets.xlsx")
+    assert structure != book and targets.parent == structure.parent
+    people = ExcelSource(folder).read("Sales_Target_Structure.xlsx", xl.PEOPLE).set_index("SalespersonKey")
+    assert people.loc[25, ["TeamKey", "Status", "LeftMonth"]].tolist() == ["TK-EST-BB", "Left", "2026-08"]
+    loaded = TargetsLoader(Logger(enabled=False)).load(targets)
+    assert len(loaded) == len(ss.build_targets(ss.read(book)))
+    assert run_input_path(folder, "sales_targets.xlsx") == targets  # cached: same file, same month
+    assert run_input_path(folder, "OffDays.xlsx") == folder / "OffDays.xlsx"
+
+
+def test_without_assignments_the_files_are_read_as_they_are(tmp_path):
+    PEOPLE.to_excel(tmp_path / "Sales_Target_Structure.xlsx", sheet_name="People", index=False)
+    assert run_input_path(tmp_path, "Sales_Target_Structure.xlsx") == tmp_path / "Sales_Target_Structure.xlsx"
+    assert run_input_path(tmp_path, "sales_targets.xlsx") == tmp_path / "sales_targets.xlsx"
+
+
+def test_an_upload_with_errors_is_refused(tmp_path, monkeypatch):
+    from api import input_files
+
+    monkeypatch.setenv("ETL_STRUCTURE_CACHE_DIR", str(tmp_path / "cache"))
+    targets = pd.concat([TARGETS, TARGETS.iloc[[0]].assign(Month=10, SalespersonKey=25)])
+    with pytest.raises(input_files.UploadRejected) as err:
+        input_files._parse_structure(write(tmp_path / "bad.xlsx", targets=targets))
+    assert any("No target after Left" in p for p in err.value.problems)
+    counts = input_files._parse_structure(write(tmp_path / "good.xlsx"))
+    assert counts["rows"] == len(ss.build_targets(ss.read(tmp_path / "good.xlsx")))

@@ -111,6 +111,39 @@ def effective_input_path(input_dir: Path, name: str) -> Path:
     return Path(input_dir) / name
 
 
+STRUCTURE_FILE = "Sales_Target_Structure.xlsx"
+TARGETS_FILE = "sales_targets.xlsx"
+
+
+def has_sheets(path: Path, *names: str) -> bool:
+    """True when the .xlsx at ``path`` has every sheet in ``names`` (read from xl/workbook.xml, no pandas)."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("xl/workbook.xml").decode("utf-8", "replace")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return False
+    found = set(re.findall(r'<sheet\s[^>]*\bname="([^"]+)"', xml))
+    return all(n in found for n in names)
+
+
+def run_input_path(input_dir: Path, name: str) -> Path:
+    """Where a RUN reads input file ``name`` (effective_input_path is the file itself, as uploaded).
+
+    One-file layout (2026-11-30): when Sales_Target_Structure.xlsx has the Assignments and Targets sheets, a run reads a
+    value-only copy of it (People.TeamKey / Status / LeftMonth computed from Assignments) and a sales_targets.xlsx
+    generated from its Targets sheet (core.sales_structure.materialize, cached per file and month); the input folder's
+    sales_targets.xlsx is then not read. Raises core.sales_structure.StructureFileError when the file has an ERROR."""
+    path = effective_input_path(input_dir, name)
+    if name in (STRUCTURE_FILE, TARGETS_FILE):
+        structure = effective_input_path(input_dir, STRUCTURE_FILE)
+        if structure.is_file() and has_sheets(structure, "Assignments", "Targets"):
+            from core.sales_structure import materialize
+
+            made = materialize(structure)
+            return made.structure if name == STRUCTURE_FILE else made.targets
+    return path
+
+
 def env_dir(names: tuple[str, ...], default: Path) -> tuple[Path, str, str]:
     """First set variable in ``names`` (preferred name first) -> (resolved path, var name, raw value)."""
     for name in names:

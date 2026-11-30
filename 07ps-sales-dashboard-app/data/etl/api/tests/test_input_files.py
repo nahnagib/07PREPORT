@@ -505,12 +505,13 @@ def test_etl_reads_input_admin_before_input(two_folders, name):
 
 
 def test_conform_sales_reads_the_admin_targets(two_folders):
-    """departments.sales.jobs.conform_sales reads sales_targets.xlsx itself (sheet Targets)."""
+    """departments.sales.jobs.conform_sales reads sales_targets.xlsx itself (sheet Targets), through run_input_path:
+    the admin copy first (effective_input_path), or the targets generated from Sales_Target_Structure.xlsx."""
     import inspect
 
     from departments.sales import jobs
 
-    assert 'effective_input_path(ctx.config.input_dir, "sales_targets.xlsx")' in inspect.getsource(jobs.conform_sales)
+    assert 'run_input_path(ctx.config.input_dir, "sales_targets.xlsx")' in inspect.getsource(jobs.conform_sales)
 
 
 def test_core_excel_input_is_loaded_from_input_admin(two_folders):
