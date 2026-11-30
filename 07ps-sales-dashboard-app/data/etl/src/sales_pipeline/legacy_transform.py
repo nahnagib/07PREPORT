@@ -13,6 +13,16 @@ from pandas import ExcelFile
 
 from sales_pipeline import odoo_products
 from sales_pipeline.product_matching import normalize_match_company
+from sales_pipeline.target_periods import normalize_target_periods
+
+
+def _combine_first_skip_empty(primary: pd.Series, fallback: pd.Series) -> pd.Series:
+    """combine_first without pandas' FutureWarning when one side is entirely NA (keeps the current dtype behaviour)."""
+    if fallback.isna().all():
+        return primary
+    if primary.isna().all():
+        return fallback.copy()
+    return primary.combine_first(fallback)
 
 PathLike = Union[str, Path]
 DataFrame = pd.DataFrame
@@ -362,29 +372,7 @@ class TargetsLoader:
 
         df["Year"] = ParseUtils.year(df["Year"])
         df["Month"] = ParseUtils.month(df["Month"])
-        df["TargetDate"] = pd.to_datetime(df["TargetDate"], errors="coerce")
-
-        missing_target_date = df["TargetDate"].isna() & df["Year"].notna() & df["Month"].notna()
-        if missing_target_date.any():
-            df.loc[missing_target_date, "TargetDate"] = pd.to_datetime(
-                dict(
-                    year=df.loc[missing_target_date, "Year"].astype(int),
-                    month=df.loc[missing_target_date, "Month"].astype(int),
-                    day=1,
-                ),
-                errors="coerce",
-            )
-
-        missing_year_month = df["YearMonth"].isna() & df["Year"].notna() & df["Month"].notna()
-        if missing_year_month.any():
-            df.loc[missing_year_month, "YearMonth"] = (
-                df.loc[missing_year_month, "Year"].astype("Int64").astype(str)
-                + "-"
-                + df.loc[missing_year_month, "Month"].astype("Int64").astype(str).str.zfill(2)
-            )
-
-        df = df.dropna(subset=["Year", "Month"]).copy()
-        df = df[df["Month"].between(1, 12)]
+        df = normalize_target_periods(df)
 
         self.logger.info(f"Targets rows loaded: {len(df):,}")
         return df.reset_index(drop=True)
@@ -1543,7 +1531,7 @@ class CustomerDimensionBuilder:
         for col in ["IsBlocked", "BlockedDate", "UnblockedDate", "BlockedReason", "Notes"]:
             blk_col = f"{col}_blk"
             if blk_col in out.columns:
-                out[col] = out[blk_col].combine_first(out[col])
+                out[col] = _combine_first_skip_empty(out[blk_col], out[col])
                 out = out.drop(columns=[blk_col])
 
         out["IsBlocked"] = pd.to_numeric(out["IsBlocked"], errors="coerce").fillna(0).astype(int)

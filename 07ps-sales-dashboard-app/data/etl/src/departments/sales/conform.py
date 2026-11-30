@@ -32,6 +32,7 @@ import pandas as pd
 
 from core.keys import UNKNOWN, UNKNOWN_TEXT
 from core.resolve import KeyMaps, _int_or_none
+from sales_pipeline.target_periods import normalize_target_periods
 
 log = logging.getLogger(__name__)
 
@@ -386,10 +387,9 @@ def collapse_duplicate_inventory_keys(df: pd.DataFrame) -> pd.DataFrame:
 
 def target_sheet_rows(sheet: pd.DataFrame) -> pd.DataFrame:
     """The rows of sales_targets.xlsx that the legacy TargetsLoader keeps (Year and Month present, Month 1-12), in
-    sheet order. The legacy enrichment only left-joins on unique keys, so Fact_Targets row i is this row i."""
-    year = pd.to_numeric(sheet["Year"], errors="coerce")
-    month = pd.to_numeric(sheet["Month"], errors="coerce")
-    return sheet[year.notna() & month.notna() & month.between(1, 12)].reset_index(drop=True)
+    sheet order, with the loader's Year/Month-derived period fields. The legacy enrichment only left-joins on
+    unique keys, so Fact_Targets row i is this row i."""
+    return normalize_target_periods(sheet)
 
 
 DIRECTOR_SEGMENT_KEYS = (1, 2)  # B2B, B2C

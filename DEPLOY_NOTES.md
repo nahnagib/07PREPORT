@@ -1,3 +1,26 @@
+# Deploy notes: sales target period collision (2026-11-26)
+
+Rebuild and restart **etl-api / etl-worker** with the updated ETL source, then run **Full Refresh**.
+No database migration or target workbook replacement is required. In shadow mode, confirm that both
+`sales_full` and `sales_build` succeed; the comparison step succeeding alone does not establish refresh success.
+
+The November 26 failure was `LoadError: fact_sales_targets: duplicate key`, not the pandas FutureWarning
+shown in the run summary. The local input reproduces the exact keys in the server screenshot: the 2025
+targets for salesperson 3 / MJ-EST-BB / company 1 carry copied 2026 YearMonth values and December 2026
+TargetDate values, colliding with the actual 2026 targets. Other historical rows also have stale period fields.
+
+The loader now derives YearMonth and the first-of-month TargetDate from Year/Month. The conformance and
+target-only reload paths use the same normalization so alignment checks and DateKey generation agree.
+Corrections are logged. Genuine duplicate targets remain errors; no target rows are dropped or summed.
+The original workbook is unchanged by this fix.
+
+Local input verification: all 645 usable rows retained; duplicate keys fall from 12 to zero; 24 rows have
+corrected period fields; total revenue remains 457,864,340.94. Regression tests cover loader/conformance/
+reload consistency, date keys, missing period fields, invalid rows, and rejection of genuine duplicates.
+The remote server has not been redeployed or rerun from this workspace.
+
+---
+
 # Deploy notes: PDP design fixes + Product Lifecycle on the Date filter (2026-11-24, round 2)
 
 No migration (0082 from the first round is still needed). Rebuild **backend** and **frontend**; no ETL change.
