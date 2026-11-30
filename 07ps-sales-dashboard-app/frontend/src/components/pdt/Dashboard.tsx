@@ -60,6 +60,7 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
     return st ? { kind: 'stage', stage: st } : null;
   });
   const [open, setOpen] = useState<{ code: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const query = filterQuery(filters);
   const dash = usePdp<DashboardData>(`${TRACKER}/dashboard${query}`, revision);
   const d = dash.data;
@@ -145,6 +146,7 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
     <div className={s.stack} data-testid="pdt-dashboard">
       <FilterBar filters={filters} onChange={setFilters} lookup={lookup} options={options} infoText={d ? `Last Excel import: ${d.lastImport ? fmtStamp(d.lastImport) : 'never'}` : undefined} />
 
+      {notice && <div className={s.badge} role="status" style={{ padding: '8px 10px', fontSize: 13, width: 'fit-content' }}>{notice}</div>}
       {dash.error && <ErrorState message={dash.error} onRetry={dash.retry} />}
       {!d && !dash.error && <LoadingSkeleton variant="kpi" />}
 
@@ -356,6 +358,7 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
           lookup={lookup}
           onClose={() => setOpen(null)}
           onChanged={refresh}
+          onDeleted={setNotice}
         />
       )}
     </div>

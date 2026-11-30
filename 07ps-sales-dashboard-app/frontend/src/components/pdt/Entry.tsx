@@ -38,6 +38,11 @@ export function TrackerEntry({ options, revision, refresh }: { options: Options;
     return TABS.some(([k]) => k === t) ? (t as Tab) : 'products';
   });
   const [opened, setOpened] = useState<Opened | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const openProduct = (o: Opened | null) => {
+    setNotice(null);
+    setOpened(o);
+  };
   const choose = (t: Tab) => {
     setTab(t);
     try {
@@ -48,7 +53,7 @@ export function TrackerEntry({ options, revision, refresh }: { options: Options;
       /* the URL is a convenience only */
     }
   };
-  const props = { options, lookup, revision, refresh, open: setOpened };
+  const props = { options, lookup, revision, refresh, open: openProduct };
   return (
     <div className={s.stack} data-testid="pdt-entry">
       <div className={s.subTabs} role="tablist" aria-label="Data entry & follow-up">
@@ -58,13 +63,14 @@ export function TrackerEntry({ options, revision, refresh }: { options: Options;
           </button>
         ))}
       </div>
+      {notice && <div className={s.badge} role="status" style={{ padding: '8px 10px', fontSize: 13, width: 'fit-content' }}>{notice}</div>}
       {tab === 'products' && <ProductsTab {...props} />}
       {tab === 'updates' && <UpdatesTab {...props} />}
       {tab === 'blockers' && <BlockersTab {...props} />}
       {tab === 'followup' && <FollowupTab {...props} />}
       {tab === 'import' && <ImportTab lookup={lookup} refresh={refresh} revision={revision} />}
       {opened && (
-        <ProductDrawer key={`${opened.code}-${opened.start ?? ''}`} code={opened.code} start={opened.start} options={options} lookup={lookup} onClose={() => setOpened(null)} onChanged={refresh} />
+        <ProductDrawer key={`${opened.code}-${opened.start ?? ''}`} code={opened.code} start={opened.start} options={options} lookup={lookup} onClose={() => setOpened(null)} onChanged={refresh} onDeleted={setNotice} />
       )}
     </div>
   );

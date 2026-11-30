@@ -23,12 +23,14 @@ const STATUS_LABEL: Record<BlockerRow['status'], string> = { OPEN: 'Open', IN_PR
  * One product: details, stage timeline (days per stage), status updates, blockers & decisions, "Last updated by".
  * Editable with product_development_entry Edit (Create for new updates / items, Delete to remove); read-only otherwise.
  */
-export function ProductDrawer({ code, options, lookup, onClose, onChanged, initialStage, start }: {
+export function ProductDrawer({ code, options, lookup, onClose, onChanged, onDeleted, initialStage, start }: {
   code: string;
   options: Options;
   lookup: Lookup;
   onClose: () => void;
   onChanged: () => void;
+  /** The product was deleted: the drawer closes itself, so the page shows this message. */
+  onDeleted?: (message: string) => void;
   /** Dropped on another pipeline column: open the stage change for it. */
   initialStage?: StageCode;
   /** Open straight on a form (the entry screens' "Post update" / "Add blocker"). */
@@ -39,7 +41,8 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, initi
   const state = usePdp<ProductDetail>(`${TRACKER}/products/${code}`, revision);
   const [mode, setMode] = useState<Mode>(initialStage ? { kind: 'stage', to: initialStage } : start ? { kind: start } : { kind: 'view' });
   const [notice, setNotice] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<null | { title: string; message: string; run: () => Promise<unknown> }>(null);
+  // `done` replaces the in-drawer "saved" step when the drawer closes on success (the product itself was deleted).
+  const [confirm, setConfirm] = useState<null | { title: string; message: string; run: () => Promise<unknown>; done?: () => void }>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const edit = canEdit(ENTRY);
@@ -61,12 +64,13 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, initi
   const blockerSaved = (r: HealthNotice) =>
     saved(r.healthForced ? 'Health set to Blocked: this product has an open Blocker.' : r.healthReviewRequired ? 'The last Blocker is closed. Choose the new health below.' : undefined);
 
-  const run = async (fn: () => Promise<unknown>, message?: string) => {
+  const run = async (fn: () => Promise<unknown>, message?: string, done?: () => void) => {
     setBusy(true);
     setActionError(null);
     try {
       const r = (await fn()) as HealthNotice | undefined;
-      if (r && (r.healthForced || r.healthReviewRequired)) blockerSaved(r);
+      if (done) done();
+      else if (r && (r.healthForced || r.healthReviewRequired)) blockerSaved(r);
       else saved(message);
     } catch (err) {
       setActionError(errorText(err));
@@ -132,7 +136,7 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, initi
                 {create && <Button variant="secondary" onClick={() => setMode({ kind: 'update' })}>Post update</Button>}
                 {create && <Button variant="secondary" onClick={() => setMode({ kind: 'blocker' })}>Add blocker / decision</Button>}
                 {del && (
-                  <Button variant="ghost" onClick={() => setConfirm({ title: `Delete ${p.code}?`, message: `${p.name} will disappear from the dashboard and every list. Its history is kept.`, run: () => trackerCall(`/products/${p.code}`, token, 'DELETE').then(() => { onChanged(); onClose(); }) })}>
+                  <Button variant="ghost" onClick={() => setConfirm({ title: `Delete ${p.code}?`, message: `${p.name} will disappear from the dashboard and every list. Its history is kept.`, run: () => trackerCall(`/products/${p.code}`, token, 'DELETE'), done: () => { onChanged(); onDeleted?.(`Deleted ${p.code} ${p.name}.`); onClose(); } })}>
                     Delete
                   </Button>
                 )}
@@ -244,7 +248,7 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, initi
         confirmLabel="Delete"
         confirmVariant="danger"
         busy={busy}
-        onConfirm={() => confirm && run(confirm.run, 'Deleted.')}
+        onConfirm={() => confirm && run(confirm.run, 'Deleted.', confirm.done)}
         onCancel={() => setConfirm(null)}
       />
     </>

@@ -105,10 +105,32 @@ describe.skipIf(!RUN)('pdt tracker on the test database', () => {
     expect(after.items.map((i) => i.kind)).not.toContain('NEXT_STEP_OVERDUE');
   });
 
-  it('soft-deletes: the product leaves every list but keeps its row', async () => {
+  it('soft-deletes a Launched product: it leaves every list and dashboard but keeps its row, updates, history and audit', async () => {
+    await svc.changeStage(code, { toStage: 'LAUNCHED', comment: 'PDT-TEST launch', actualLaunch: TODAY }, uid, TODAY);
+    const search = { ...NO_FILTERS, search: 'PDT-TEST' };
+    expect((await svc.listProducts(search, TODAY)).some((p) => p.code === code)).toBe(true);
+    const [{ product_id: id }] = ((await pool.query('SELECT product_id FROM pdt_product WHERE code = ?', [code])) as unknown as [{ product_id: number }[]])[0];
+    const count = async (table: string) => ((await pool.query(`SELECT COUNT(*) AS n FROM ${table} WHERE product_id = ?`, [id])) as unknown as [{ n: number }[]])[0][0].n;
+    const updatesBefore = await count('pdt_status_update');
+    const historyBefore = await count('pdt_stage_history');
+    expect(updatesBefore).toBeGreaterThan(0);
+    expect(historyBefore).toBeGreaterThan(1);
+
     await svc.deleteProduct(code, uid);
+
     expect((await svc.loadProducts()).some((p) => p.code === code)).toBe(false);
-    const [r] = (await pool.query('SELECT deleted_at FROM pdt_product WHERE code = ?', [code])) as unknown as [{ deleted_at: unknown }[]];
+    expect((await svc.listProducts(search, TODAY)).some((p) => p.code === code)).toBe(false);
+    expect(JSON.stringify(await svc.getDashboard(NO_FILTERS, TODAY))).not.toContain(`"${code}"`);
+    expect(JSON.stringify(await svc.getFollowup(NO_FILTERS, TODAY))).not.toContain(`"${code}"`);
+    expect(await err(svc.getProduct(code, TODAY))).toBe('product.notFound');
+    expect(await err(svc.deleteProduct(code, uid))).toBe('product.notFound');
+
+    const [r] = (await pool.query('SELECT deleted_at, deleted_by FROM pdt_product WHERE code = ?', [code])) as unknown as [{ deleted_at: unknown; deleted_by: number }[]];
     expect(r[0].deleted_at).toBeTruthy();
+    expect(r[0].deleted_by).toBe(uid);
+    expect(await count('pdt_status_update')).toBe(updatesBefore);
+    expect(await count('pdt_stage_history')).toBe(historyBefore);
+    const [a] = (await pool.query("SELECT COUNT(*) AS n FROM audit_log WHERE entity_type = 'pdt_product' AND entity_id = ? AND action = 'DELETE'", [code])) as unknown as [{ n: number }[]];
+    expect(a[0].n).toBe(1);
   });
 });

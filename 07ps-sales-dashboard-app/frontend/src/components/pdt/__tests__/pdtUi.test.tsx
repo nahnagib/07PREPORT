@@ -1,4 +1,6 @@
 import React from 'react';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
@@ -10,14 +12,14 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
  * (Recharts draws nothing in jsdom).
  */
 
-const { request, perms } = vi.hoisted(() => ({ request: vi.fn(), perms: { entry: true, admin: false } }));
+const { request, perms } = vi.hoisted(() => ({ request: vi.fn(), perms: { entry: true, admin: false, del: false } }));
 vi.mock('../../../lib/AuthProvider', () => ({
   useAuth: () => ({
     token: 'test', user: { role: { label: 'Admin' }, fullName: 'Admin' }, logout: vi.fn(), error: null, retryAuth: vi.fn(), isAdmin: perms.admin,
     canView: (k: string) => k === 'product_development_plan' || (perms.entry && k === 'product_development_entry'),
     canEdit: (k: string) => perms.entry && k === 'product_development_entry',
     canCreate: (k: string) => perms.entry && k === 'product_development_entry',
-    canDelete: () => false, canExport: () => true, can: () => true,
+    canDelete: (k: string) => perms.del && k === 'product_development_entry', canExport: () => true, can: () => true,
   }),
 }));
 vi.mock('../../../lib/pdp/api', async () => ({ ...(await vi.importActual('../../../lib/pdp/api')), pdp: request }));
@@ -51,6 +53,8 @@ vi.mock('@07ps/ui', async () => {
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), useSearchParams: () => new URLSearchParams(), usePathname: () => '/product/product-development-plan' }));
 
 import PdpPage from '../../pdp/PdpPage';
+import { CONFIRM_DIALOG_Z_INDEX } from '@07ps/ui';
+import { ApiError } from '../../../lib/api';
 
 const dd = (list: string, code: string | null, label: string, color: string, sort: number, id: number) => ({ value_id: id, list_key: list, code, label, description: null, color, sort_order: sort, is_active: 1 });
 const STAGE_ROWS = [
@@ -125,6 +129,7 @@ afterEach(() => {
   request.mockReset();
   perms.entry = true;
   perms.admin = false;
+  perms.del = false;
   window.history.replaceState(null, '', '/');
 });
 
@@ -297,5 +302,73 @@ describe('Product Development Plan dashboard', () => {
     render(<PdpPage section="dashboard" />);
     expect(await screen.findByText(/No products yet/)).toBeTruthy();
     expect(screen.getByRole('link', { name: /Excel import/ })).toBeTruthy();
+  });
+});
+
+describe('Data entry: deleting a product from its drawer', () => {
+  /** The entry list, the drawer and the DELETE; `fail` makes the DELETE answer with an API error. */
+  function respondEntry(fail?: ApiError) {
+    const deleted = new Set<string>();
+    request.mockImplementation(async (url: string, _token: string, method = 'GET') => {
+      if (url.startsWith('/tracker/options')) return OPTIONS;
+      if (method === 'DELETE' && url.startsWith('/tracker/products/')) {
+        if (fail) throw fail;
+        deleted.add(url.slice('/tracker/products/'.length));
+        return { success: true };
+      }
+      if (url.startsWith('/tracker/products/')) {
+        const p = ALL.find((x) => url.endsWith(x.code))!;
+        return { product: { ...p, description: null, notes: null, comment: null }, history: [], updates: [], blockers: [], audit: { updatedAt: null, updatedBy: null, createdAt: null, createdBy: null, excelUpdatedOn: null, excelUpdatedBy: null } };
+      }
+      if (url.startsWith('/tracker/products')) return { rows: ALL.filter((p) => !deleted.has(p.code)).map((p) => ({ ...p, active: true })) };
+      return { rows: [], items: [], today: '2026-11-18', settings: OPTIONS.settings };
+    });
+  }
+  const openDelete = async () => {
+    render(<PdpPage section="entry" />);
+    fireEvent.click(await screen.findByText('XtraCol One'));
+    const drawer = await screen.findByTestId('pdt-drawer');
+    fireEvent.click(await within(drawer).findByRole('button', { name: 'Delete' }));
+    return { drawer, dialog: await screen.findByRole('alertdialog') };
+  };
+
+  it('the confirm dialog sits above the drawer and its backdrop, so its buttons can be clicked', () => {
+    // 2026-11-30: the dialog (1000) was under the drawer backdrop (1001): visible, but its Delete click closed the drawer.
+    const css = readFileSync(path.join(__dirname, '..', 'Pdt.module.css'), 'utf8');
+    const z = (cls: string) => Number(new RegExp(String.raw`\.${cls}\s*\{[^}]*z-index:\s*(\d+)`).exec(css)![1]);
+    expect(CONFIRM_DIALOG_Z_INDEX).toBeGreaterThan(z('backdrop'));
+    expect(CONFIRM_DIALOG_Z_INDEX).toBeGreaterThan(z('drawer'));
+  });
+
+  it('Delete then Delete sends the DELETE, closes the drawer, says so and drops the product from the list', { timeout: 15_000 }, async () => {
+    perms.del = true;
+    respondEntry();
+    const { dialog } = await openDelete();
+    expect(dialog.textContent).toContain('XtraCol One will disappear from the dashboard and every list. Its history is kept.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByTestId('pdt-drawer')).toBeNull());
+    expect(request).toHaveBeenCalledWith('/tracker/products/XT-001', 'test', 'DELETE', undefined);
+    expect((await screen.findByRole('status')).textContent).toBe('Deleted XT-001 XtraCol One.');
+    await waitFor(() => expect(screen.queryByText('XtraCol One')).toBeNull());
+    expect(screen.getByText('MonoSeal')).toBeTruthy();
+  });
+
+  it('a failed DELETE keeps the drawer open and shows the API error, never a silent no-op', { timeout: 15_000 }, async () => {
+    perms.del = true;
+    respondEntry(new ApiError(403, 'You do not have permission to delete.'));
+    const { drawer, dialog } = await openDelete();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    expect((await within(drawer).findByRole('alert')).textContent).toBe('You do not have permission to delete.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByTestId('pdt-drawer')).toBeTruthy();
+  });
+
+  it('hides Delete without the entry Delete right', async () => {
+    respondEntry();
+    render(<PdpPage section="entry" />);
+    fireEvent.click(await screen.findByText('XtraCol One'));
+    const drawer = await screen.findByTestId('pdt-drawer');
+    await within(drawer).findByRole('button', { name: 'Edit' });
+    expect(within(drawer).queryByRole('button', { name: 'Delete' })).toBeNull();
   });
 });

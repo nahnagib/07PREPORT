@@ -17,6 +17,14 @@ export interface ConfirmDialogProps {
 }
 
 /**
+ * A confirmation is always opened from something already on screen (a drawer at 1001/1002, a modal at 1000), so it
+ * must sit above all of them: under them it is still visible through their translucent backdrop, but every click on
+ * its buttons lands on that backdrop instead (2026-11-30: the PDP drawer's Delete closed the drawer and sent nothing).
+ * Below VisualHelp's tooltip (2000).
+ */
+export const CONFIRM_DIALOG_Z_INDEX = 1100;
+
+/**
  * Shared confirmation modal -- the first real overlay dialog in @07ps/ui. Every
  * confirm-before-action need (ETL Control Center's "Start Incremental Refresh?", and any future
  * destructive-action confirmation) reuses this instead of a one-off implementation.
@@ -50,7 +58,7 @@ export function ConfirmDialog({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 1000,
+        zIndex: CONFIRM_DIALOG_Z_INDEX,
         background: 'rgba(0, 0, 0, 0.45)',
         display: 'flex',
         alignItems: 'center',

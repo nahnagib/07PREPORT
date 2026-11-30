@@ -186,6 +186,22 @@ describe('writing', () => {
     expect((await api('DELETE', '/products/P-001', 'entryNoDelete')).status).toBe(403);
     expect((await api('PATCH', '/products/P-001', 'entryNoDelete', {})).status).toBe(200);
   });
+  it('DELETE /products/XT-052 (no body, as the drawer sends it) soft-deletes that code for delete rights only', async () => {
+    const del = async (who: string) => {
+      const r = await fetch(`${base}/products/XT-052`, { method: 'DELETE', headers: { 'x-test-user': who } });
+      return { status: r.status, body: await r.json() };
+    };
+    for (const who of ['admin', 'entry']) {
+      calls.length = 0;
+      expect(await del(who)).toEqual({ status: 200, body: { success: true } });
+      expect(calls).toEqual([{ fn: 'deleteProduct', args: ['XT-052', 42] }]);
+    }
+    for (const who of ['entryNoDelete', 'viewer']) {
+      calls.length = 0;
+      expect((await del(who)).status).toBe(403);
+      expect(calls).toEqual([]);
+    }
+  });
   it('passes the signed-in user to the service and answers 201 on create', async () => {
     const r = await api('POST', '/products', 'entry', { name: 'New' });
     expect(r.status).toBe(201);

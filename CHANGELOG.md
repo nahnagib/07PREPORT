@@ -6,6 +6,17 @@ actually landed in git history plus what's currently uncommitted.
 
 ## [Unreleased]
 
+### Fixed (Product Development Plan: Delete product did nothing, 2026-11-30)
+- Root cause: the shared `ConfirmDialog` overlay (z-index 1000) sat UNDER the product drawer's backdrop (1001) and
+  drawer (1002). The dialog was visible through the translucent backdrop, but the click on its Delete landed on the
+  backdrop, which closes the drawer: no DELETE request was ever sent and the product stayed. The API and the soft
+  delete were fine. Same for deleting a status update or a blocker / decision from the drawer.
+- `ConfirmDialog` now sits at 1100 (above drawers and modals, below the help tooltip at 2000).
+- The drawer's product delete now closes the drawer once, refreshes the page once and shows "Deleted XT-… …" on the
+  Data entry / Dashboard page; an API error stays in the drawer. Tests: drawer delete (UI), z-order guard,
+  `DELETE /products/XT-052` permissions (route), soft delete of a Launched product keeps updates, stage history and
+  audit and leaves every list / dashboard / follow-up (DB). No migration.
+
 ### Changed (Sales_Target_Structure.xlsx is the one file for teams and targets, 2026-11-30)
 - New sheet **Assignments** (SalespersonKey, SalesTeamKey, FromMonth, Event Join / Transfer / Change / Left,
   TargetFollows, Channel): the only place for team membership and the channel by month. People.TeamKey / Status /
