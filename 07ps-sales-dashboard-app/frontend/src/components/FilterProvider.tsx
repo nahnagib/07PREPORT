@@ -1,6 +1,6 @@
 'use client';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchFilterOptions, fetchRefreshStatus, type DimOption, type FilterOptionsResponse, type TachometerFilters } from '../lib/api';
+import { fetchFilterOptions, fetchRefreshStatus, type DimOption, type FilterOptionsResponse, type RoleHolderOption, type TachometerFilters } from '../lib/api';
 import { useAuth } from '../lib/AuthProvider';
 import { NAV_ITEMS } from '../lib/navItems';
 import { useBusinessUnit } from './BusinessUnitProvider';
@@ -25,6 +25,7 @@ export const EMPTY_FILTERS: TachometerFilters = {
   salesTeamKeys: [],
   salespersonKeys: [],
   customerKeys: [],
+  scopeKeys: [],
 };
 
 /** Dashboard-wide default: Customer Group defaults to B2B (segment_key 1) + B2C (segment_key 2)
@@ -81,6 +82,8 @@ export interface FilterOptionsState {
   error: string | null;
   /** The selected filters together match no sales data (within the date scope). */
   empty: boolean;
+  /** Role holders of the Salesperson filter (2026-12-01). */
+  roles?: RoleHolderOption[];
 }
 
 const OPTIONS_DEBOUNCE_MS = 250;
@@ -167,7 +170,7 @@ export function FilterProvider({ children }: { children: React.ReactNode }) {
   }, [setBusinessUnit]);
 
   const isAtDefaults =
-    (['companyKeys', 'segmentKeys', 'channelKeys', 'salesTeamKeys', 'salespersonKeys', 'customerKeys'] as const).every((d) =>
+    (['companyKeys', 'segmentKeys', 'channelKeys', 'salesTeamKeys', 'salespersonKeys', 'customerKeys', 'scopeKeys'] as const).every((d) =>
       sameKeys(filters[d], DEFAULT_FILTERS[d]),
     ) &&
     dateFromDate === ytdStartIso() &&
@@ -200,7 +203,7 @@ export function FilterProvider({ children }: { children: React.ReactNode }) {
       fetchFilterOptions(token, effectiveFilters, { dateFrom, dateTo }, controller.signal)
         .then((res) => {
           isFirstOptionsLoad.current = false;
-          setOptions({ data: res.options, loading: false, error: null, empty: !res.hasData });
+          setOptions({ data: res.options, loading: false, error: null, empty: !res.hasData, roles: res.roles ?? [] });
           // Auto-deselect: adopt the server's pruned selection if it dropped anything. Not for a
           // salesperson-tier user (their filters are forced server-side and aren't editable).
           if (!isSalesperson) {
@@ -284,6 +287,8 @@ export function useFilterState() {
   return ctx;
 }
 
+const EMPTY_ROLES: RoleHolderOption[] = [];
+
 export function useDataVersion(): number {
   // Outside a FilterProvider (e.g. isolated tests) there is nothing to refresh on.
   return useContext(FilterContext)?.dataVersion ?? 0;
@@ -317,6 +322,8 @@ export function useScopedFilterOptions() {
     branches: pick('branches'),
     salespersons: pick('salespersons'),
     customers: pick('customers'),
+    /** Team Leaders / Managers / Directors of the Salesperson filter (lib/salespersonPick.ts). */
+    roles: ctx.options.roles ?? EMPTY_ROLES,
     empty: ctx.options.empty,
     reload: ctx.reloadOptions,
   };

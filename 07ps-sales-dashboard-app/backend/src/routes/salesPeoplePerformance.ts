@@ -36,7 +36,7 @@ export function directorFiltersFor(scoped: Filters, context: NonNullable<Request
   for (const d of DIRECTOR_CHANNELS) {
     if (context.roleCode === 'SALESPERSON') { out[d.channel] = null; continue; }
     try {
-      const f = applySalespersonLock(applyRoleDataScope({ ...scoped, salespersonKeys: undefined, segmentKeys: [d.segmentKey] },
+      const f = applySalespersonLock(applyRoleDataScope({ ...scoped, salespersonKeys: undefined, scopeKeys: undefined, segmentKeys: [d.segmentKey] },
         context.dataScopeRules ?? []), context);
       out[d.channel] = f.salespersonKeys?.length ? null : f;
     } catch {
@@ -54,7 +54,7 @@ export function directorFiltersFor(scoped: Filters, context: NonNullable<Request
 export function hierarchyFiltersFor(scoped: Filters, context: NonNullable<Request['userContext']>): Filters | null {
   if (context.roleCode === 'SALESPERSON') return null;
   try {
-    const f = applySalespersonLock(applyRoleDataScope({ ...scoped, salespersonKeys: undefined }, context.dataScopeRules ?? []), context);
+    const f = applySalespersonLock(applyRoleDataScope({ ...scoped, salespersonKeys: undefined, scopeKeys: undefined }, context.dataScopeRules ?? []), context);
     return f.salespersonKeys?.length ? null : f;
   } catch {
     return null;
@@ -74,7 +74,11 @@ salesPeoplePerformanceRouter.get('/hierarchy', async (req, res, next) => {
 
 salesPeoplePerformanceRouter.get('/overview', async (req, res, next) => {
   try {
+    // role holders are listed by their scope (2026-12-01): the hierarchy with the page's filters, no Salesperson pick
+    const hierarchyFilters = hierarchyFiltersFor(req.scopedFilters!, req.userContext!);
+    const hierarchy = hierarchyFilters ? await computeSalesHierarchy(pool, res.locals.anchor, hierarchyFilters) : null;
     res.json(await computeSalesPeoplePerformance(pool, res.locals.anchor, req.scopedFilters!, {
+      hierarchy,
       directorFilters: directorFiltersFor(req.scopedFilters!, req.userContext!),
       // why the people do not add up to the company total: admins only
       withReconciliation: req.user?.isAdmin === true,

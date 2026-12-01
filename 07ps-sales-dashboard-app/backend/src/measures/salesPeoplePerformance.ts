@@ -1,10 +1,11 @@
 import type { Pool } from 'mysql2/promise';
 import { variancePct } from './classify';
 import {
-  buildWhereClause, dateOnlyUTC, DIRECTOR_TARGETS, lytdWindow, monthElapsedFraction, PEOPLE_TARGETS, prorateMtdTarget, prorateYtdTarget,
+  buildWhereClause, dateOnlyUTC, DIRECTOR_TARGETS, SCOPE_MONTH, lytdWindow, monthElapsedFraction, PEOPLE_TARGETS, prorateMtdTarget, prorateYtdTarget,
   type Filters,
 } from './filters';
 import { computeBreakdown, computeMtdCard, computeYtdCard, type BreakdownRow } from './tachometer';
+import type { SalesHierarchy } from './salesHierarchy';
 
 export const PERFORMANCE_STATUSES = [
   { key: 'critical', label: 'Critical', range: '≤50%', benchmark: 0.05, direction: 'max' },
@@ -59,12 +60,54 @@ export const DIRECTOR_CHANNELS = [
 ] as const;
 export type DirectorChannel = (typeof DIRECTOR_CHANNELS)[number]['channel'];
 
+/** The role rows (2026-12-01): every Team Leader / Manager / Director is ONE main row = the whole scope of their roles
+ * ('Any': every team they hold a role on, each team once; docs/sales-targets-hierarchy-model.md), whatever their own
+ * quota. Their own Salesperson figures are a separate Personal row (personalRows), a breakdown of the main row that is
+ * never in `people`, so it is never counted twice in a total, card, chart or ranking. */
+export type RoleSummary = { level: string; teamCount: number };
+
+/** A role holder's main row in the people-row shape: the hierarchy's scope ('Any'), month by month like personRow. */
+export function scopePersonRow(role: Pick<SalesHierarchy['roles'][number], 'key' | 'name' | 'any'>, anchor: Date) {
+  const year = anchor.getUTCFullYear();
+  const throughMonth = anchor.getUTCMonth() + 1;
+  const byMonth = new Map(role.any.months.map((m) => [Number(m.month.slice(5, 7)), m]));
+  const share = (m: number) => (m < throughMonth ? 1 : m === throughMonth ? monthElapsedFraction(anchor) : 0);
+  const monthFigures = (m: number) => {
+    const x = byMonth.get(m);
+    const target = (x?.target ?? 0) * share(m);
+    return performanceFigures(x?.actual ?? 0, target > 0 ? target : null);
+  };
+  const months = Array.from({ length: throughMonth }, (_, i) => i + 1).map((m) => {
+    const end = m === throughMonth ? anchor : dateOnlyUTC(year, m + 1, 0);
+    const figures = monthFigures(m);
+    const previous = m === 1 ? performanceFigures(role.any.lastDecember, null) : monthFigures(m - 1);
+    return {
+      month: end.toISOString().slice(0, 7), through: end.toISOString().slice(0, 10), ...figures,
+      previousActual: previous.actual,
+      momVariancePct: variancePct(figures.actual, previous.actual),
+      achievementChange: figures.achievement != null && previous.achievement != null ? figures.achievement - previous.achievement : null,
+      previousStatus: previous.status,
+    };
+  });
+  const scope = role.any.scope;
+  return {
+    key: role.key, name: role.name,
+    ...performanceFigures(scope.actual, scope.target != null && scope.target > 0 ? scope.target : null),
+    lastYear: role.any.lastYear,
+    fullYearTarget: scope.fullYearTarget ?? null,
+    months,
+  };
+}
+
 export interface SalesforceOptions {
   /** Per channel, the filters a director is computed with: the page filters with Customer Group = that channel,
    * narrowed by the caller's role scope (null = the caller may not see that channel: no director). Absent = no directors. */
   directorFilters?: Partial<Record<DirectorChannel, Filters | null>>;
   /** The reconciliation of the company total with the listed people (admins only). */
   withReconciliation?: boolean;
+  /** The team hierarchy with the page's filters (no Salesperson pick), when the caller may see it: role holders are then
+   * listed by their scope (scopePersonRow) with a Personal row, and replace the channel directors. */
+  hierarchy?: SalesHierarchy | null;
 }
 
 /** YTD figures of a total from the Tachometer YTD Value card (measures/tachometer.ts computeYtdCard): the same actual,
@@ -254,13 +297,15 @@ export async function computeSalesPeoplePerformance(pool: Pool, anchor: Date, fi
   // the channel, or a Salesperson filter that does not pick the director, leaves them out; every other filter (company,
   // team, customer ...) narrows their channel figures like anyone's. A channel with no Director rows this year is named in
   // directorVacancies ("B2C Director") for the page's info line.
+  const hierarchy = options.hierarchy?.roles.length ? options.hierarchy : null;
   const allDirectors = options.directorFilters || options.withReconciliation ? await fetchDirectors(pool, year) : [];
   const directorKeys = new Set(allDirectors.map((d) => d.key));
   const directorVacancies: string[] = [];
   const picked = filters.salespersonKeys;
   const companyCard = await computeYtdCard(pool, anchor, filters, 'value');
   const directorRows: Awaited<ReturnType<typeof directorPerson>>[] = [];
-  for (const channel of DIRECTOR_CHANNELS) {
+  // with the hierarchy, a director is a role holder like any other (role rows below): no channel director rows
+  for (const channel of hierarchy ? [] : DIRECTOR_CHANNELS) {
     const f = options.directorFilters?.[channel.channel];
     if (!f) continue;
     const held = allDirectors.filter((d) => d.segmentKey === channel.segmentKey);
@@ -276,11 +321,20 @@ export async function computeSalesPeoplePerformance(pool: Pool, anchor: Date, fi
   const directors = directorRows.filter((d) => d.person.status !== 'no_target');
   // A director is listed once, as the director: a plain row of the same key (own invoices) never doubles them.
   const listedPeople = people.filter((p) => !directorKeys.has(p.key));
-  const listed = [...listedPeople, ...directors.map((d) => d.person)];
+  let listed = [...listedPeople, ...directors.map((d) => d.person)];
+  // Role rows (2026-12-01): role holders by their scope, their own figures as a Personal row under it.
+  let personalRows: typeof people = [];
+  const roles: Record<number, RoleSummary[]> = {};
+  let views: Record<number, 'scope' | 'personal'> = {};
+  if (hierarchy) {
+    const r = roleRows(hierarchy, people, anchor, { salespersonKeys: picked ?? [], scopeKeys: filters.scopeKeys ?? [] });
+    listed = r.listed; personalRows = r.personalRows; views = r.views;
+    for (const role of hierarchy.roles) roles[role.key] = role.levels.map((l) => ({ level: l.level, teamCount: l.teamCount }));
+  }
   // The company total = the Tachometer's YTD Value card for the same filters (2026-11-15) -- Salesperson targets only.
   // A Salesperson filter that picks a director has no such total (the card would hold the director's own invoices and no
   // target): the total is then the picked people's sum.
-  const pickedDirector = !!picked?.some((k) => directorKeys.has(k));
+  const pickedDirector = !hierarchy && !!picked?.some((k) => directorKeys.has(k));
   const company = pickedDirector ? pickedTotal(listed) : totalFigures(companyCard);
 
   let reconciliation = null;
@@ -311,8 +365,49 @@ export async function computeSalesPeoplePerformance(pool: Pool, anchor: Date, fi
     anchorDate: anchor.toISOString().slice(0, 10), monthsElapsed, statuses: PERFORMANCE_STATUSES,
     // a director is a person: everywhere on the page, in every count and sum
     people: listed.sort((a, b) => b.actual - a.actual || a.name.localeCompare(b.name)),
-    contributions: [...contributions, ...directors.flatMap((d) => d.contributions)], company, directorVacancies, reconciliation,
+    // a role holder's own figures, keyed like their main row: a breakdown, never in a count or a sum
+    personalRows,
+    // role holders: their levels (the "Manager · 2 teams" badge); views = what each listed role holder's row is
+    roles, views,
+    contributions: [...contributions, ...directors.flatMap((d) => d.contributions)], company,
+    directorVacancies: hierarchy ? [] : directorVacancies, reconciliation,
   };
+}
+
+/**
+ * Which row each role holder gets (2026-12-01):
+ *   - no pick in the Salesperson filter: every role holder with a positive scope target is a scope row; their own row
+ *     (when they have their own Salesperson target) moves to personalRows;
+ *   - picked as a scope (scopeKeys) or listed through someone's scope: a scope row (+ Personal row), the same;
+ *   - picked as Personal (salespersonKeys): their own row only, marked 'personal'.
+ * A role holder whose scope has no positive target under the filters keeps their own row as a plain row.
+ */
+export function roleRows<T extends { key: number }>(hierarchy: Pick<SalesHierarchy, 'roles'>, people: T[], anchor: Date,
+  picks: { salespersonKeys: number[]; scopeKeys: number[] }) {
+  const pickedPersonal = new Set(picks.salespersonKeys);
+  const pickedScope = new Set(picks.scopeKeys);
+  const anyPick = pickedPersonal.size + pickedScope.size > 0;
+  const own = new Set(people.map((p) => p.key));
+  const scopeRows = new Map<number, ReturnType<typeof scopePersonRow>>();
+  for (const role of hierarchy.roles) {
+    if (pickedPersonal.has(role.key) && !pickedScope.has(role.key)) continue;
+    // with picks, only the picked scopes and the role holders listed through them
+    if (anyPick && !pickedScope.has(role.key) && !own.has(role.key)) continue;
+    const row = scopePersonRow(role, anchor);
+    if (row.status !== 'no_target' && !isVacantSalesSeat(row.key, row.name)) scopeRows.set(role.key, row);
+  }
+  const views: Record<number, 'scope' | 'personal'> = {};
+  const listed: (T | ReturnType<typeof scopePersonRow>)[] = [];
+  const personalRows: T[] = [];
+  for (const p of people) {
+    if (scopeRows.has(p.key)) personalRows.push(p);
+    else {
+      listed.push(p);
+      if (pickedPersonal.has(p.key) && hierarchy.roles.some((r) => r.key === p.key)) views[p.key] = 'personal';
+    }
+  }
+  for (const [key, row] of scopeRows) { listed.push(row); views[key] = 'scope'; }
+  return { listed, personalRows, views };
 }
 
 interface ContributionAtom {
@@ -321,7 +416,8 @@ interface ContributionAtom {
 }
 
 async function fetchContributionAtoms(pool: Pool, anchor: Date, filters: Filters, source: 'actual' | 'target') {
-  const { clause, params } = buildWhereClause(filters, 'f', source === 'actual');
+  const { clause, params } = buildWhereClause(filters, 'f', source === 'actual',
+    { monthExpr: source === 'actual' ? SCOPE_MONTH.dateKey('f') : SCOPE_MONTH.yearMonth('f') });
   const year = anchor.getUTCFullYear();
   const month = anchor.getUTCMonth() + 1;
   const from = source === 'actual' ? 'v_sales_lines f JOIN dim_date dd ON dd.DateKey = f.DateKey' : 'v_sales_targets f';

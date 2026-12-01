@@ -5,7 +5,7 @@ import { requireAnyDashboardView, requirePasswordChangeCleared } from '../middle
 import { attachUserContext } from '../middleware/scopeContext';
 import { DataScopeError, SalespersonLockError, applyRoleDataScope, applySalespersonLock, DIRECTOR_TARGETS, type Filters } from '../measures/filters';
 import { emptySelection, type Selection } from '../filters/cascade';
-import { getFilterOptions } from '../filters/optionsService';
+import { getFilterOptions, loadRoleHolders } from '../filters/optionsService';
 
 /**
  * Filter value-list endpoints for the Tachometer Filters Panel (Standards Section 3.4/4).
@@ -481,7 +481,13 @@ filtersRouter.get('/options', async (req, res, next) => {
     const to = parseIsoDate(q.dateTo);
     if (from && to && from > to) from = to;
 
-    res.json(await getFilterOptions({ from, to }, selection, scope));
+    const result = await getFilterOptions({ from, to }, selection, scope);
+    // Role holders of the Salesperson filter (2026-12-01): picked by name = their scope (scopeKeys), "Name (Personal)" =
+    // their own figures (salespersonKeys). Only for callers who may see every salesperson (a role scope there would
+    // widen a restricted caller's view; middleware/scopeContext.ts drops it for them too).
+    const restricted = isSalesperson || (scope.salespersonKeys?.length ?? 0) > 0;
+    const month = (to ?? new Date().toISOString().slice(0, 10)).slice(0, 7);
+    res.json({ ...result, roles: restricted ? [] : await loadRoleHolders(month) });
   } catch (err) {
     next(err);
   }

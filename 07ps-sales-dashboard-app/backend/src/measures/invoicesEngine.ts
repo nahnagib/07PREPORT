@@ -27,7 +27,7 @@
  */
 
 import type { Pool } from 'mysql2/promise';
-import { buildWhereClause, dateOnlyUTC, lmtdWindow, lytdWindow, mtdWindow, ytdWindow, type DateWindow, type Filters } from './filters';
+import { buildWhereClause, SCOPE_MONTH, dateOnlyUTC, lmtdWindow, lytdWindow, mtdWindow, ytdWindow, type DateWindow, type Filters } from './filters';
 import { anchorToday, byPeriod, changePct, fillPeriods, periodBucketSql, periodRangeSql, periodWindow, type PeriodGranularity } from '../lib/periods';
 
 function toDateOnlyString(d: Date): string {
@@ -105,7 +105,7 @@ export interface InvoiceStats {
 }
 
 async function fetchInvoiceStats(pool: Pool, window: DateWindow, filters: Filters, scope: InvoicesEngineScope = {}): Promise<InvoiceStats> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cls = buildInvoiceClassSqlClause(scope.invoiceClass, 'fsl');
   const sql = `
     SELECT
@@ -220,7 +220,7 @@ export async function fetchInvoicesEngineTrend(
   scope: InvoicesEngineScope = {},
 ): Promise<InvoicesEngineTrend> {
   const w = periodWindow(g, anchorToday(anchor));
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cls = buildInvoiceClassSqlClause(scope.invoiceClass, 'fsl');
   const yr = buildYearSqlClause(scope.year, 'dd');
   const bucket = periodBucketSql(g, 'dd.Date');
@@ -347,7 +347,7 @@ export async function fetchInvoiceClassificationYtd(
   filters: Filters,
   scope: InvoicesEngineScope = {},
 ): Promise<InvoiceClassificationSlice[]> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const window = scope.year !== undefined ? fullYearWindow(scope.year) : ytdWindow(anchor);
   const sql = `
     SELECT

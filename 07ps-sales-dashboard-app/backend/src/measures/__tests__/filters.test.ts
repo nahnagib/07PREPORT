@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SCOPE_MONTH,
   DataScopeError,
   EMPTY_FILTERS,
   SalespersonLockError,
@@ -559,5 +560,22 @@ describe('role data scope: several rules on one dimension', () => {
       { dimension: 'companyKeys', ruleNo: 1, operator: 'in', values: ['9', '12'] },
       { dimension: 'companyKeys', ruleNo: 2, operator: 'not_in', values: ['12'] },
     ]);
+  });
+});
+
+describe('role scope pick (scopeKeys, 2026-12-01)', () => {
+  it('is OR-ed with the picked salespeople and point in time when the fact has a month', () => {
+    const { clause, params } = buildWhereClause({ salespersonKeys: [12], scopeKeys: [34], companyKeys: [1] }, 'fsl', true,
+      { monthExpr: SCOPE_MONTH.dateKey('fsl') });
+    expect(clause).toMatch(/^fsl\.CompanyKey IN \(\?\) AND \(fsl\.SalespersonKey IN \(\?\) OR EXISTS \(SELECT 1 FROM fact_org_month som/);
+    expect(clause).toContain("som.YearMonth = CONCAT(LEFT(fsl.DateKey, 4), '-', SUBSTRING(fsl.DateKey, 5, 2))");
+    expect(clause).toContain('COALESCE((SELECT sstm.SalesTeamKey FROM fact_salesperson_team_month sstm');
+    expect(params).toEqual([1, 12, 34, 34, 34]);
+  });
+  it('alone, and without a month (any month of the org history)', () => {
+    const { clause, params } = buildWhereClause({ scopeKeys: [34, 54] }, 'fo');
+    expect(clause.startsWith('EXISTS (')).toBe(true);
+    expect(clause).not.toContain('som.YearMonth =');
+    expect(params).toEqual([34, 54, 34, 54, 34, 54]);
   });
 });

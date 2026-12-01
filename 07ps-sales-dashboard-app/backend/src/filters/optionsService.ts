@@ -262,4 +262,42 @@ export async function getFilterOptions(
   };
 }
 
+/** A Team Leader / Manager / Director of the Salesperson filter, with their roles that month (fact_org_month). */
+export interface RoleHolderOption {
+  salesperson_key: number;
+  salesperson_name: string;
+  levels: { level: 'Team Leader' | 'Manager' | 'Director'; teamCount: number }[];
+}
+
+/** The role holders of `month` ('YYYY-MM'), else of the latest month with an org (empty when there is no org data). */
+export async function loadRoleHolders(month: string): Promise<RoleHolderOption[]> {
+  let rows: RowDataPacket[];
+  try {
+    [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT r.personKey, r.level, COUNT(DISTINCT r.team) AS teamCount, MAX(COALESCE(sap.admin_name_override, ds.salesperson)) AS name
+       FROM (
+         SELECT TeamLeaderKey AS personKey, 'Team Leader' AS level, SalesTeamKey AS team FROM fact_org_month o WHERE o.YearMonth = @m
+         UNION ALL SELECT ManagerKey, 'Manager', SalesTeamKey FROM fact_org_month o WHERE o.YearMonth = @m
+         UNION ALL SELECT DirectorKey, 'Director', SalesTeamKey FROM fact_org_month o WHERE o.YearMonth = @m
+       ) r
+       LEFT JOIN dim_salesperson ds ON ds.SalespersonKey = r.personKey
+       LEFT JOIN salesperson_admin_profile sap ON sap.salesperson_key = r.personKey
+       WHERE r.personKey IS NOT NULL
+       GROUP BY r.personKey, r.level`.replace(/@m/g, `(SELECT COALESCE(MAX(YearMonth), '') FROM fact_org_month WHERE YearMonth <= ${pool.escape(month)})`),
+    );
+  } catch {
+    return []; // fact_org_month missing (before migration 0083): no role holders
+  }
+  const order = ['Team Leader', 'Manager', 'Director'];
+  const out = new Map<number, RoleHolderOption>();
+  for (const r of rows) {
+    const key = Number(r.personKey);
+    const o = out.get(key) ?? { salesperson_key: key, salesperson_name: String(r.name ?? `Salesperson ${key}`), levels: [] };
+    o.levels.push({ level: r.level, teamCount: Number(r.teamCount) });
+    out.set(key, o);
+  }
+  for (const o of out.values()) o.levels.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
+  return [...out.values()].sort((a, b) => a.salesperson_name.localeCompare(b.salesperson_name));
+}
+
 export { DIMENSIONS };

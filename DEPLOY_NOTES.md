@@ -1,3 +1,19 @@
+# Deploy notes: People roll-up rows + Salesperson filter scope (2026-12-01, "Sales people  - FIX")
+
+No migration (needs 0083, already listed). Rebuild and restart **backend** and **frontend**.
+- People (Salesforce Performance): every Director / Manager / Team Leader is ONE main row = their whole scope (every team
+  they hold a role on, each team once, point in time), with a "Personal" row under it when they have their own
+  Salesperson target. Personal rows are never in a count, card, chart, ranking or total. Directors now use the same
+  scope (Salesperson rows of their teams) instead of the channel total + hand-entered Director rows.
+- Salesperson filter (every page with the shared filter bar): a role holder has two entries, "Name · Manager"
+  (scope, `scopeKeys=`) and "Name (Personal)" (own figures, `salespersonKeys=`). Point in time on sales lines and
+  targets; other facts (CRM, NPS) use team membership in any month. Not offered to callers limited to some salespeople.
+- Admin target overrides (salesperson_admin_profile.target_override_amount) apply to the scope rows exactly as the
+  Tachometer applies them, so a role holder's row = their scope pick in the filter.
+Check after deploy: People table, Ibrahim Garguom (34) main row = the Tachometer with "Ibrahim Garguom · Manager" picked.
+
+---
+
 # Deploy notes: one file for teams and targets -- Sales_Target_Structure.xlsx (2026-11-30)
 
 No migration. Rebuild and restart **etl-api / etl-worker** (new `core/sales_structure.py`, `config/input_check.py`).

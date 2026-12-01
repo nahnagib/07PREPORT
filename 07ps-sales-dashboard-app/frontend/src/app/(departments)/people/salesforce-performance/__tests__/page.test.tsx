@@ -521,6 +521,30 @@ describe('Salesforce Performance: role views (Personal | As Manager)', () => {
       .toEqual(['Amal Manager · 2 teams', 'Basma', 'Hadi']);
   });
 
+  it('a role holder is one main row with their Personal row right under it, never counted twice (2026-12-01)', async () => {
+    const personal = person(1, 'Amal', 15, 'critical', 50);
+    vi.mocked(fetchPeopleOverview).mockResolvedValue({ anchorDate: '2026-02-15', monthsElapsed: 1.5, statuses: [...statuses], people: team,
+      contributions, personalRows: [personal], views: { 1: 'scope' } });
+    render(<Page />);
+    const details = await screen.findByRole('region', { name: /^Performance details/ });
+    const names = within(details).getAllByRole('row').slice(1).map((r) => (r as HTMLTableRowElement).cells[0].textContent?.trim());
+    expect(names.indexOf('↳Amal Personal')).toBe(names.indexOf('Amal Manager · 2 teams') + 1);
+    expect(within(details).getByTestId('personal-chip').textContent).toBe('Personal');
+    expect(total()).toBe('Total sales people: 7'); // the Personal row is not a person of its own
+    fireEvent.click(within(details).getByTestId('personal-row-1'));
+    expect(window.location.search).toBe('?person=1&view=personal');
+  });
+
+  it('a role view totals the role scope, never its scope row + its team added up (2026-12-01)', async () => {
+    window.history.replaceState(null, '', '/?person=1');
+    render(<Page />);
+    await screen.findByTestId('role-header');
+    // the scope: 105 of 400 (fig(105, 400)), not the sum of the people listed in it
+    const total = screen.getByRole('button', { name: /^Total sales people/ });
+    expect(within(total).getByTestId('variance-amount').textContent).toBe('−LYD 295');
+    expect(screen.getByRole('region', { name: 'Team pulse' }).textContent).toContain('26.25%');
+  });
+
   it('the toggle switches to Personal and the URL keeps the choice', async () => {
     window.history.replaceState(null, '', '/?person=1');
     render(<Page />);

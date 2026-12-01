@@ -54,6 +54,7 @@ import { fetchValueVolume } from './tachometer';
 import { criticalNumberLookup, loadCriticalNumberHistory } from './criticalNumberHistory';
 import {
   buildWhereClause,
+  SCOPE_MONTH,
   dateOnlyUTC,
   mtdWindow,
   ytdWindow,
@@ -370,7 +371,7 @@ export function asSqlCondition(clause: string): string {
  * person's target exactly as they move their actual sales), the denominator none. customerKeys are ignored: targets
  * have no customer. */
 async function loadTargetTotalsByYear(pool: Pool, filters: Filters): Promise<Map<number, TargetTotals>> {
-  const { clause, params } = buildWhereClause({ ...filters, customerKeys: undefined }, 't');
+  const { clause, params } = buildWhereClause({ ...filters, customerKeys: undefined }, 't', false, { monthExpr: SCOPE_MONTH.yearMonth('t') });
   const [rows] = await pool.query(
     `SELECT t.Year AS year,
             SUM(CASE WHEN ${asSqlCondition(clause)} THEN t.Target_Revenue ELSE 0 END) AS scoped,
@@ -719,7 +720,7 @@ export async function computeForcedClosuresYtd(
 
 /** DateKey (YYYYMMDD) -> actual value, for every day with at least one sale in the window. */
 async function fetchDailyActuals(pool: Pool, window: DateWindow, filters: Filters): Promise<Map<number, number>> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const sql = `
     SELECT fsl.DateKey AS dateKey, COALESCE(SUM(fsl.Value), 0) AS value
     FROM v_sales_lines fsl

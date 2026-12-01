@@ -31,6 +31,7 @@
 import type { Pool } from 'mysql2/promise';
 import {
   buildWhereClause,
+  SCOPE_MONTH,
   dateOnlyUTC,
   lmtdWindow,
   lytdWindow,
@@ -101,7 +102,7 @@ export async function fetchCustomerActivitySnapshot(
   filters: Filters,
   scope: CustomerGrowthScope = {},
 ): Promise<Map<number, CustomerActivity>> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cat = buildCategorySqlClause(scope.category, 'dc');
   const ytd = ytdWindow(effectiveAnchor);
   const lytd = lytdWindow(effectiveAnchor);
@@ -286,7 +287,7 @@ async function fetchDistinctCustomerCount(
   filters: Filters,
   scope: CustomerGrowthScope = {},
 ): Promise<number> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cat = buildCategorySqlClause(scope.category, 'dc');
   const sql = `
     SELECT COUNT(DISTINCT fsl.CustomerKey) AS cnt
@@ -307,7 +308,7 @@ async function fetchNewCustomerCount(
   filters: Filters,
   scope: CustomerGrowthScope = {},
 ): Promise<number> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cat = buildCategorySqlClause(scope.category, 'dc');
   const sql = `
     SELECT COUNT(DISTINCT fsl.CustomerKey) AS cnt
@@ -424,7 +425,7 @@ export async function fetchCustomersTrend(
   scope: CustomerGrowthScope = {},
 ): Promise<CustomersTrend> {
   const w = periodWindow(g, anchorToday(anchor));
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cat = buildCategorySqlClause(scope.category, 'dc');
   const from = `FROM v_sales_lines fsl
     JOIN dim_date dd ON fsl.DateKey = dd.DateKey
@@ -493,7 +494,7 @@ export async function fetchCustomersContribution(
   filters: Filters,
   scope: CustomerGrowthScope = {},
 ): Promise<CustomersContribution> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cat = buildCategorySqlClause(scope.category, 'dc');
   const window = scope.year !== undefined ? fullYearWindow(scope.year) : ytdWindow(anchor);
   const sql = `
@@ -558,7 +559,7 @@ interface ClassSalesRow {
 }
 
 async function fetchSalesByCustomerAndClass(pool: Pool, window: DateWindow, filters: Filters): Promise<Map<string, ClassSalesRow[]>> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const sql = `
     SELECT
       fsl.CustomerKey AS customerKey,

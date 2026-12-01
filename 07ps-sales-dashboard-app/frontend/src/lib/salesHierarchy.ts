@@ -10,12 +10,13 @@ import type { PeopleStatus } from './salesPeoplePerformance';
 
 export type RoleLevel = 'Team Leader' | 'Manager' | 'Director';
 export const ROLE_LEVELS: readonly RoleLevel[] = ['Team Leader', 'Manager', 'Director'];
-/** ?view= values: personal, or one per role level. */
-export type HierarchyView = 'personal' | 'team_leader' | 'manager' | 'director';
+/** ?view= values: personal, scope (every role, each team once: the People table's main row, 2026-12-01), or one per
+ * role level. */
+export type HierarchyView = 'personal' | 'scope' | 'team_leader' | 'manager' | 'director';
 export const VIEW_OF_LEVEL: Record<RoleLevel, Exclude<HierarchyView, 'personal'>> = {
   'Team Leader': 'team_leader', Manager: 'manager', Director: 'director',
 };
-const LEVEL_OF_VIEW: Record<Exclude<HierarchyView, 'personal'>, RoleLevel> = {
+const LEVEL_OF_VIEW: Record<Exclude<HierarchyView, 'personal' | 'scope'>, RoleLevel> = {
   team_leader: 'Team Leader', manager: 'Manager', director: 'Director',
 };
 
@@ -58,7 +59,7 @@ export function fetchSalesHierarchy(token: string, anchorDate: string, filters: 
 }
 
 export function parseView(v: string | null | undefined): HierarchyView | null {
-  return v === 'personal' || v === 'team_leader' || v === 'manager' || v === 'director' ? v : null;
+  return v === 'personal' || v === 'scope' || v === 'team_leader' || v === 'manager' || v === 'director' ? v : null;
 }
 
 export function parsePerson(v: string | null | undefined): number | null {
@@ -74,25 +75,33 @@ export function roleOf(hierarchy: SalesHierarchy | null | undefined, key: number
   return hierarchy.roles.find((r) => r.key === key) ?? null;
 }
 
-/** The role view a level asks for, or null (Personal, or a level the person does not hold). */
+/** The role view a view asks for, or null (Personal, or a level the person does not hold). 'scope' = every team the
+ * person holds a role on, each team once (the 'Any' view): with one level, the same as that level. */
 export function levelView(role: HierarchyRole | null, view: HierarchyView | null): HierarchyLevelView | null {
-  if (!role || !view || view === 'personal') return null;
+  if (!role || !view || view === 'personal' || !role.levels.length) return null;
+  if (view === 'scope') return role.levels.length === 1 ? role.levels[0] : role.any;
   return role.levels.find((l) => l.level === LEVEL_OF_VIEW[view]) ?? null;
 }
 
-/** Anyone with a role opens on their highest role (Director, then Manager, then Team Leader); plain salespeople on
+/** Anyone with a role opens on their whole scope (2026-12-01: the People table's main row); plain salespeople on
  * Personal. A ?view= the person cannot have falls back to that default. */
 export function effectiveView(role: HierarchyRole | null, requested: HierarchyView | null): HierarchyView {
   if (!role || !role.levels.length) return 'personal';
   if (requested === 'personal' || (requested && levelView(role, requested))) return requested;
-  return VIEW_OF_LEVEL[role.levels[role.levels.length - 1].level as RoleLevel];
+  return 'scope';
 }
 
-/** The toggle options: Personal, then "As Team Leader" / "As Manager" / "As Director" (one per level held). */
+/** The toggle options: Personal, then the scope ("As Manager"; with several levels "All roles" and one per level). */
 export function viewOptions(role: HierarchyRole | null): { value: HierarchyView; label: string }[] {
   if (!role || !role.levels.length) return [];
-  return [{ value: 'personal', label: 'Personal' },
+  if (role.levels.length === 1) return [{ value: 'personal', label: 'Personal' }, { value: 'scope', label: `As ${role.levels[0].level}` }];
+  return [{ value: 'personal', label: 'Personal' }, { value: 'scope', label: 'All roles' },
     ...role.levels.map((l) => ({ value: VIEW_OF_LEVEL[l.level as RoleLevel], label: `As ${l.level}` }))];
+}
+
+/** The level a view stands for in the breadcrumb: a level, or (scope / 'Any') the person's highest level. */
+export function viewLevel(role: HierarchyRole, view: HierarchyLevelView): RoleLevel {
+  return (view.level === 'Any' ? role.levels[role.levels.length - 1].level : view.level) as RoleLevel;
 }
 
 const teamsLabel = (n: number) => `${n} ${n === 1 ? 'team' : 'teams'}`;
@@ -101,7 +110,7 @@ const teamsLabel = (n: number) => `${n} ${n === 1 ? 'team' : 'teams'}`;
 export function roleBadge(role: HierarchyRole | null, view?: HierarchyView): string | null {
   if (!role || !role.levels.length) return null;
   const shown = view ? levelView(role, view) : null;
-  const levels = shown ? [shown] : [...role.levels].reverse();
+  const levels = shown && shown.level !== 'Any' ? [shown] : [...role.levels].reverse();
   return levels.map((l) => `${l.level} · ${teamsLabel(l.teamCount)}`).join(', ');
 }
 

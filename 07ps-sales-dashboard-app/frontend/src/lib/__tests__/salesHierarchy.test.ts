@@ -44,18 +44,24 @@ const hierarchy: SalesHierarchy = {
 const ANCHOR = '2026-11-28';
 
 describe('views', () => {
-  it('a role holder opens on their highest role; a plain salesperson on Personal; a bad ?view= falls back', () => {
-    expect(effectiveView(roleOf(hierarchy, 34), null)).toBe('manager');
-    expect(effectiveView(roleOf(hierarchy, 53), null)).toBe('manager'); // Team Leader + Manager -> Manager
+  it('a role holder opens on their whole scope (2026-12-01); a plain salesperson on Personal; a bad ?view= falls back', () => {
+    expect(effectiveView(roleOf(hierarchy, 34), null)).toBe('scope');
+    expect(effectiveView(roleOf(hierarchy, 53), null)).toBe('scope'); // Team Leader + Manager: every team once
     expect(effectiveView(roleOf(hierarchy, 53), 'team_leader')).toBe('team_leader');
     expect(effectiveView(roleOf(hierarchy, 34), 'personal')).toBe('personal');
-    expect(effectiveView(roleOf(hierarchy, 34), 'director')).toBe('manager'); // 34 is no director
+    expect(effectiveView(roleOf(hierarchy, 34), 'director')).toBe('scope'); // 34 is no director
     expect(effectiveView(roleOf(hierarchy, 70), 'manager')).toBe('personal'); // Huda holds no role
   });
 
-  it('one toggle option per level held, with the real role label', () => {
-    expect(viewOptions(roleOf(hierarchy, 53)).map((o) => o.label)).toEqual(['Personal', 'As Team Leader', 'As Manager']);
-    expect(viewOptions(roleOf(hierarchy, 54)).map((o) => o.value)).toEqual(['personal', 'director']);
+  it('the scope view is the one level, or every team once for several levels', () => {
+    expect(levelView(roleOf(hierarchy, 34), 'scope')?.level).toBe('Manager');
+    expect(levelView(roleOf(hierarchy, 53), 'scope')?.level).toBe('Any');
+    expect(levelView(roleOf(hierarchy, 70), 'scope')).toBeNull();
+  });
+
+  it('toggle: Personal, the scope, and one option per level only for several levels', () => {
+    expect(viewOptions(roleOf(hierarchy, 53)).map((o) => o.label)).toEqual(['Personal', 'All roles', 'As Team Leader', 'As Manager']);
+    expect(viewOptions(roleOf(hierarchy, 54)).map((o) => [o.value, o.label])).toEqual([['personal', 'Personal'], ['scope', 'As Director']]);
     expect(viewOptions(null)).toEqual([]);
   });
 

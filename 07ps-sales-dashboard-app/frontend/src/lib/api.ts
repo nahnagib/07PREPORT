@@ -80,6 +80,9 @@ export interface TachometerFilters {
   salespersonKeys?: number[];
   /** Sales-transaction pages only (Fact_SalesLines-grain KPIs); targets/CRM data have no customer. */
   customerKeys?: number[];
+  /** Team Leaders / Managers / Directors picked in the Salesperson filter as their whole scope (2026-12-01,
+   * lib/salespersonPick.ts): every team they hold a role on. salespersonKeys of a role holder = their own figures. */
+  scopeKeys?: number[];
 }
 
 export type TargetStatus = 'green' | 'yellow' | 'red' | 'no_target';
@@ -123,6 +126,7 @@ function buildQuery(anchorDate: string, filters: TachometerFilters): string {
   (filters.channelKeys ?? []).forEach((v) => params.append('channelKeys', String(v)));
   (filters.salesTeamKeys ?? []).forEach((v) => params.append('salesTeamKeys', v));
   (filters.salespersonKeys ?? []).forEach((v) => params.append('salespersonKeys', String(v)));
+  (filters.scopeKeys ?? []).forEach((v) => params.append('scopeKeys', String(v)));
   (filters.customerKeys ?? []).forEach((v) => params.append('customerKeys', String(v)));
   return params.toString();
 }
@@ -148,6 +152,15 @@ export interface FilterOptionsResponse {
     customers: DimOption[];
   };
   hasData: boolean;
+  /** Role holders of the Salesperson filter (2026-12-01); empty for a caller limited to some salespeople. */
+  roles?: RoleHolderOption[];
+}
+
+/** A Team Leader / Manager / Director at the filter's date (backend filters/optionsService.ts loadRoleHolders). */
+export interface RoleHolderOption {
+  salesperson_key: number;
+  salesperson_name: string;
+  levels: { level: 'Team Leader' | 'Manager' | 'Director'; teamCount: number }[];
 }
 
 export function fetchFilterOptions(
@@ -2128,6 +2141,7 @@ function buildFilterQuery(filters: TachometerFilters): string {
   (filters.channelKeys ?? []).forEach((v) => params.append('channelKeys', String(v)));
   (filters.salesTeamKeys ?? []).forEach((v) => params.append('salesTeamKeys', v));
   (filters.salespersonKeys ?? []).forEach((v) => params.append('salespersonKeys', String(v)));
+  (filters.scopeKeys ?? []).forEach((v) => params.append('scopeKeys', String(v)));
   return params.toString();
 }
 
@@ -2696,6 +2710,7 @@ export interface ProductDashboardScope {
   channelKeys?: number[];
   salesTeamKeys?: string[];
   salespersonKeys?: number[];
+  scopeKeys?: number[];
   /** The Date filter; absent = the Last 12 Months. */
   fromDate?: string;
   toDate?: string;
@@ -2705,7 +2720,7 @@ export interface ProductDashboardScope {
  * as one key, so a comma-joined "1,2" was read as NaN and silently dropped -- any multi-value filter did nothing. */
 export function buildProductDashboardQuery(scope: ProductDashboardScope): string {
   const params = new URLSearchParams();
-  for (const key of ['segmentKeys', 'channelKeys', 'salesTeamKeys', 'salespersonKeys'] as const) {
+  for (const key of ['segmentKeys', 'channelKeys', 'salesTeamKeys', 'salespersonKeys', 'scopeKeys'] as const) {
     (scope[key] ?? []).forEach((v) => params.append(key, String(v)));
   }
   if (scope.fromDate) params.set('fromDate', scope.fromDate);

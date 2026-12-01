@@ -47,13 +47,17 @@ export interface Filters {
   /** Customer -- only honored by queries that opt in via buildWhereClause's `supportsCustomer`
    * (v_sales_lines-grain sales measures); v_sales_targets and the CRM facts have no CustomerKey. */
   customerKeys?: number[];
+  /** Role scope (2026-12-01): the SalespersonKeys of Team Leaders / Managers / Directors picked in the Salesperson filter
+   * as their whole scope -- every row of the teams they hold a role on, point in time (fact_org_month), the same rule
+   * as the Salesforce Performance hierarchy (measures/salesHierarchy.ts). OR-ed with salespersonKeys (a pick list). */
+  scopeKeys?: number[];
 }
 
 export const EMPTY_FILTERS: Filters = {};
 
 // Column name each Filters field maps to on v_sales_lines / v_sales_orders / v_sales_targets --
 // all these tables use identical column names for these five, so one clause-builder works for all.
-const FILTER_COLUMNS: Record<keyof Filters, string> = {
+const FILTER_COLUMNS: Record<Exclude<keyof Filters, 'scopeKeys'>, string> = {
   companyKeys: 'CompanyKey',
   segmentKeys: 'SegmentKey',
   channelKeys: 'ChannelKey',
@@ -174,13 +178,22 @@ export function buildWhereClause(
   filters: Filters,
   tableAlias = '',
   supportsCustomer = false,
+  options: { monthExpr?: string } = {},
 ): { clause: string; params: Array<string | number> } {
   const prefix = tableAlias ? `${tableAlias}.` : '';
   const clauses: string[] = [];
   const params: Array<string | number> = [];
 
-  (Object.keys(FILTER_COLUMNS) as Array<keyof Filters>).forEach((field) => {
+  const scope = filters.scopeKeys?.length ? scopeClause(filters.scopeKeys, tableAlias, options.monthExpr) : null;
+  (Object.keys(FILTER_COLUMNS) as Array<Exclude<keyof Filters, 'scopeKeys'>>).forEach((field) => {
     if (field === 'customerKeys' && !supportsCustomer) return;
+    if (field === 'salespersonKeys' && scope) {
+      // the Salesperson filter is one pick list: picked people OR picked scopes
+      const picked = filters.salespersonKeys ?? [];
+      clauses.push(picked.length ? `(${prefix}SalespersonKey IN (${picked.map(() => '?').join(', ')}) OR ${scope.clause})` : scope.clause);
+      params.push(...picked, ...scope.params);
+      return;
+    }
     const values = filters[field];
     if (values && values.length > 0) {
       const placeholders = values.map(() => '?').join(', ');
@@ -198,6 +211,31 @@ export function buildWhereClause(
     return { clause: '1=1', params: [] };
   }
   return { clause: clauses.join(' AND '), params };
+}
+
+/** 'YYYY-MM' of a fact row, for the point-in-time role scope: from a YYYYMMDD DateKey, or from Year + Month. */
+export const SCOPE_MONTH = {
+  dateKey: (alias: string) => `CONCAT(LEFT(${alias}.DateKey, 4), '-', SUBSTRING(${alias}.DateKey, 5, 2))`,
+  yearMonth: (alias: string) => `CONCAT(${alias}.Year, '-', LPAD(${alias}.Month, 2, '0'))`,
+};
+
+/**
+ * The rows of the teams a role holder owns (2026-12-01): a row counts when, in its month, its team is led / managed /
+ * directed by one of `keys` (fact_org_month). The row's team is its seller's team that month
+ * (fact_salesperson_team_month), else the document's own team -- the same attribution as the Salesforce Performance
+ * hierarchy, so a Manager picked in the Salesperson filter shows the figures of their People row. `monthExpr` = the row's
+ * 'YYYY-MM' (SCOPE_MONTH); without it (facts with other date columns: CRM, NPS, ...) a row counts when its team is in
+ * the scope in any month of the org history.
+ */
+export function scopeClause(keys: number[], tableAlias = '', monthExpr?: string): { clause: string; params: number[] } {
+  const prefix = tableAlias ? `${tableAlias}.` : '';
+  const list = keys.map(() => '?').join(', ');
+  const clause = `EXISTS (SELECT 1 FROM fact_org_month som
+    WHERE (som.TeamLeaderKey IN (${list}) OR som.ManagerKey IN (${list}) OR som.DirectorKey IN (${list}))
+      ${monthExpr ? `AND som.YearMonth = ${monthExpr}` : ''}
+      AND som.SalesTeamKey = COALESCE((SELECT sstm.SalesTeamKey FROM fact_salesperson_team_month sstm
+        WHERE sstm.SalespersonKey = ${prefix}SalespersonKey AND sstm.YearMonth = som.YearMonth), ${prefix}SalesTeamKey))`;
+  return { clause, params: [...keys, ...keys, ...keys] };
 }
 
 /**
@@ -360,7 +398,7 @@ export class DataScopeError extends Error {
  */
 export type ScopeOperator = 'in' | 'not_in';
 export const SCOPE_OPERATORS: readonly ScopeOperator[] = ['in', 'not_in'];
-export type ScopeDimension = Exclude<keyof Filters, 'customerKeys'>;
+export type ScopeDimension = Exclude<keyof Filters, 'customerKeys' | 'scopeKeys'>;
 export const SCOPE_DIMENSIONS: readonly ScopeDimension[] = ['companyKeys', 'segmentKeys', 'channelKeys', 'salesTeamKeys', 'salespersonKeys'];
 
 export interface RoleScopeRule {

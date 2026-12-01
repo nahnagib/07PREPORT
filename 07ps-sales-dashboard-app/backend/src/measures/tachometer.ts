@@ -40,6 +40,7 @@ import type { Pool } from 'mysql2/promise';
 import { classifyVsTarget, variancePct, TargetStatus } from './classify';
 import {
   buildWhereClause,
+  SCOPE_MONTH,
   dateOnlyUTC,
   flmWindow,
   flyWindow,
@@ -84,7 +85,7 @@ export async function fetchValueVolume(
   window: DateWindow,
   filters: Filters,
 ): Promise<ValueVolume> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const sql = `
     SELECT
       COALESCE(SUM(fsl.value), 0)  AS value,
@@ -157,7 +158,7 @@ export async function fetchTargetForMonths(
   filters: Filters,
   opts: { month?: number; monthLt?: number } = {},
 ): Promise<TargetFigures> {
-  const { clause, params } = buildWhereClause(filters, 'ftp');
+  const { clause, params } = buildWhereClause(filters, 'ftp', false, { monthExpr: SCOPE_MONTH.yearMonth('ftp') });
   // TargetLevel = Salesperson rows only: a Director row is never part of a total (filters.ts PEOPLE_TARGETS).
   const conditions = ['ftp.Year = ?', PEOPLE_TARGETS('ftp')];
   const queryParams: Array<string | number> = [year];
@@ -469,7 +470,7 @@ async function fetchValueVolumeGrouped(
   filters: Filters,
   groupBy: GroupBy,
 ): Promise<GroupedValueVolume[]> {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const cfg = GROUP_CONFIG[groupBy];
   const keyExpr = cfg.keyExpr('fsl');
   const sql = `
@@ -520,7 +521,7 @@ async function fetchTargetForMonthsGrouped(
   groupBy: GroupBy,
   opts: { month?: number; monthLt?: number } = {},
 ): Promise<GroupedTargetFigures[]> {
-  const { clause, params } = buildWhereClause(filters, 'ftp');
+  const { clause, params } = buildWhereClause(filters, 'ftp', false, { monthExpr: SCOPE_MONTH.yearMonth('ftp') });
   const cfg = GROUP_CONFIG[groupBy];
   const keyExpr = cfg.keyExpr('ftp');
   const conditions = ['ftp.Year = ?', PEOPLE_TARGETS('ftp')];

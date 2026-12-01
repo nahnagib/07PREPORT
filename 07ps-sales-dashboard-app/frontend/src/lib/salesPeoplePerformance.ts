@@ -45,6 +45,11 @@ export interface PeopleOverview {
   /** Director seats with no TargetLevel = Director rows this year ("B2C Director"): named in the Team tiers info. */
   directorVacancies?: string[];
   reconciliation?: PeopleReconciliation | null;
+  /** A role holder's own Salesperson figures (2026-12-01): the Personal row under their main (scope) row. A breakdown of
+   * that row: never in `people`, so never in a count, total, chart or ranking. */
+  personalRows?: SalesPersonPerformance[];
+  /** What each listed role holder's row is: their scope, or (picked as "Name (Personal)") their own figures. */
+  views?: Record<number, 'scope' | 'personal'>;
 }
 
 /** Customer Group (segment) key of each director channel: the page's ?channel= filter. */

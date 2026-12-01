@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Pool } from 'mysql2/promise';
-import { buildHierarchy, computeSalesHierarchy, type AmountRow, type OrgMonthRow } from '../salesHierarchy';
+import { applyTargetOverrides, buildHierarchy, computeSalesHierarchy, type AmountRow, type OrgMonthRow } from '../salesHierarchy';
+import { roleRows, scopePersonRow } from '../salesPeoplePerformance';
 
 // Mirrors the real org: 63 leads MJ-BEN-BC-01 and sells in it, 34 manages two teams, TK-EST-BB changes manager in July
 // (37 -> 38), MJ-DR-BC-01 has no leader or manager (rolls straight to 42), 53 is leader and manager of MJ-EST-BB,
@@ -128,4 +129,56 @@ it('computeSalesHierarchy sums Salesperson rows only, attributes sales by the se
   expect(h.roles[1]).toMatchObject({ key: 34, name: 'Ibrahim', levels: [{ level: 'Manager', teamCount: 1,
     scope: { actual: 50, target: 300, fullYearTarget: 300 }, teams: [{ teamName: 'Tripoli B2B' }] }] });
   expect(h.roles[0].name).toBe('Salesperson 54'); // not in dim_salesperson: a placeholder name, never a crash
+});
+
+describe('role rows (2026-12-01)', () => {
+  it('last year rolls up through last year\'s org, as a scope total only', () => {
+    const lastYearOrg = team('TK-WST-BB', { managerKey: 34, directorKey: 54 }).map((o) => ({ ...o, yearMonth: o.yearMonth.replace('2026', '2025') }));
+    const h = buildHierarchy(ANCHOR, ORG, TARGETS, ACTUALS, PEOPLE, new Map(), {
+      orgMonths: lastYearOrg,
+      ytd: [{ month: 1, teamKey: 'TK-WST-BB', personKey: 33, amount: 70 }, { month: 2, teamKey: 'TK-CNT-BB', personKey: 71, amount: 5 }],
+      december: [{ month: 12, teamKey: 'TK-WST-BB', personKey: 33, amount: 9 }],
+    });
+    const m = role(h, 34, 'Any');
+    expect([m.lastYear, m.lastDecember]).toEqual([70, 9]); // TK-CNT-BB was not his last year
+    expect(m.teams.find((t) => t.teamKey === 'TK-WST-BB')!.members.map((x) => x.key).sort()).toEqual([33, 34, 63]); // last year adds no member
+  });
+
+  it('admin target overrides follow the Tachometer: completed months filled, the current month only with a row', () => {
+    const rows: AmountRow[] = [1, 2, 3].map((month) => ({ month, teamKey: 'A', personKey: 2, amount: 100 }));
+    const ytd = applyTargetOverrides([...rows, { month: 1, teamKey: 'A', personKey: 7, amount: 5 }], new Map([[2, 60]]), 6);
+    expect(ytd.filter((r) => r.personKey === 2).map((r) => r.month)).toEqual([1, 2, 3, 4, 5]); // June has no row
+    expect(ytd.filter((r) => r.personKey === 2).every((r) => r.amount === 60 && r.teamKey === 'A')).toBe(true);
+    expect(ytd.find((r) => r.personKey === 7)!.amount).toBe(5);
+    expect(applyTargetOverrides(rows, new Map([[2, 60]]), 13)).toHaveLength(12);
+    const split = applyTargetOverrides([{ month: 1, teamKey: 'A', personKey: 2, amount: 30 }, { month: 1, teamKey: 'B', personKey: 2, amount: 10 }],
+      new Map([[2, 40]]), 2);
+    expect(split.map((r) => [r.teamKey, r.amount])).toEqual([['A', 30], ['B', 10]]);
+  });
+
+  it('a role holder is one scope row; their own row is a Personal row, never in the list', () => {
+    const h = build();
+    const own = [{ key: 34, status: 'on_target' }, { key: 33, status: 'on_target' }, { key: 63, status: 'critical' }];
+    const r = roleRows(h, own, ANCHOR, { salespersonKeys: [], scopeKeys: [] });
+    expect(r.personalRows.map((p) => p.key).sort()).toEqual([34, 63]);
+    expect(r.listed.map((p) => p.key).sort((a, b) => a - b)).toEqual([33, 34, 37, 42, 53, 54, 63]); // 38 manages from July: no YTD target in March, not listed
+    const row = r.listed.find((p) => p.key === 34)!;
+    expect(row).toMatchObject({ target: role(h, 34, 'Any').scope.target, actual: role(h, 34, 'Any').scope.actual });
+    expect(r.views[34]).toBe('scope');
+    // picked as Personal: their own row only
+    const personal = roleRows(h, own.filter((p) => p.key === 34), ANCHOR, { salespersonKeys: [34], scopeKeys: [] });
+    expect([personal.listed, personal.personalRows, personal.views]).toEqual([[own[0]], [], { 34: 'personal' }]);
+    // picked as a scope: their scope row + the role holders listed through it
+    const scope = roleRows(h, own.filter((p) => p.key !== 63), ANCHOR, { salespersonKeys: [], scopeKeys: [54] });
+    expect(scope.listed.map((p) => p.key).sort((a, b) => a - b)).toEqual([33, 34, 54]);
+  });
+
+  it('a scope row has the people-row shape: prorated months and January against last December', () => {
+    const h = build();
+    const row = scopePersonRow(h.roles.find((r) => r.key === 34)!, ANCHOR);
+    expect(row.months.map((m) => m.month)).toEqual(['2026-01', '2026-02', '2026-03']);
+    expect(row.months[2].target).toBeCloseTo(1200 * share);
+    expect(row.months[0].previousActual).toBe(0);
+    expect(row.fullYearTarget).toBe(12 * 1200);
+  });
 });

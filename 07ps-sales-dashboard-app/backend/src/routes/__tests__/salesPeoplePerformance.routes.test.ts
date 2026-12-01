@@ -15,6 +15,9 @@ vi.mock('../../measures/salesPeoplePerformance', () => ({
   ],
 }));
 vi.mock('../../services/dataScopeService', () => ({ getRoleDataScopeRules: vi.fn(async () => []) }));
+vi.mock('../../measures/salesHierarchy', () => ({
+  computeSalesHierarchy: vi.fn(async () => ({ anchorDate: '2026-11-09', roles: [{ key: 34 }], teams: [] })),
+}));
 vi.mock('../../middleware/auth', () => ({
   requireAuth: (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const who = req.header('x-test-user');
@@ -121,5 +124,25 @@ describe('director cards and the reconciliation (2026-11-15)', () => {
     vi.mocked(computeSalesPeoplePerformance).mockClear();
     await get('/overview?anchorDate=2026-11-09', 'admin');
     expect(options().withReconciliation).toBe(true);
+  });
+});
+
+describe('role rows and the role scope pick (2026-12-01)', () => {
+  const call = () => vi.mocked(computeSalesPeoplePerformance).mock.calls[0];
+  it('an unrestricted viewer gets the hierarchy (role holders listed by their scope) and keeps a scope pick', async () => {
+    expect((await get('/overview?anchorDate=2026-11-09&scopeKeys=34&salespersonKeys=12', 'admin')).status).toBe(200);
+    expect(call()[2]).toMatchObject({ scopeKeys: [34], salespersonKeys: [12] });
+    expect(call()[3]?.hierarchy?.roles).toEqual([{ key: 34 }]);
+  });
+  it('a salesperson never gets a scope pick or the hierarchy', async () => {
+    expect((await get('/overview?anchorDate=2026-11-09&scopeKeys=34', 'person')).status).toBe(200);
+    expect(call()[2].scopeKeys).toBeUndefined();
+    expect(call()[3]?.hierarchy).toBeNull();
+  });
+  it('a role limited to some salespeople loses the scope pick (it would widen their view)', async () => {
+    vi.mocked(getRoleDataScopeRules).mockResolvedValue([{ dimension: 'salespersonKeys', value: '12' }] as never);
+    expect((await get('/overview?anchorDate=2026-11-09&scopeKeys=34', 'admin')).status).toBe(200);
+    expect(call()[2]).toMatchObject({ salespersonKeys: [12] });
+    expect(call()[2].scopeKeys).toBeUndefined();
   });
 });

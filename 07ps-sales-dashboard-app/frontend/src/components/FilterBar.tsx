@@ -6,6 +6,7 @@ import type { DimOption, TachometerFilters } from '../lib/api';
 import { formatTimestamp } from '../lib/format';
 import { useAuth } from '../lib/AuthProvider';
 import { useFilterState, useScopedFilterOptions } from './FilterProvider';
+import { applyPick, pickCount, pickValues, salespersonOptions } from '../lib/salespersonPick';
 
 /** Same UTC-based "today" FilterProvider's own default/clamp logic uses, so the To Date picker's
  * max here can never disagree with what onDateRangeChange would itself clamp it to. */
@@ -185,6 +186,8 @@ export function FilterBar({
   const loading = scoped.businessUnits.loading;
   const customerOptions = (scoped.customers.data ?? []).map((o) => ({ value: String(o.customer_key), label: String(o.customer_name) }));
   const customerValue = (filters.customerKeys ?? []).map(String);
+  // Team Leaders / Managers / Directors: "Name · Manager · 2 teams" = their scope, "Name (Personal)" = their own figures
+  const roleHolders = scoped.roles ?? [];
 
   // Which date scope narrows the option lists depends on this page's date control.
   useEffect(() => {
@@ -228,7 +231,7 @@ export function FilterBar({
     (showTransactionDimensions ? (filters.segmentKeys?.length ?? 0) : 0) +
     (showTransactionDimensions ? (filters.channelKeys?.length ?? 0) : 0) +
     (showTransactionDimensions ? (filters.salesTeamKeys?.length ?? 0) : 0) +
-    (showTransactionDimensions ? (filters.salespersonKeys?.length ?? 0) : 0) +
+    (showTransactionDimensions ? pickCount(filters) : 0) +
     (customerEnabled ? customerValue.length : 0)) + extraActiveCount;
 
   const floorDate = (date: string) => (ytdOnly && date < ytdStartIso() ? ytdStartIso() : date);
@@ -389,9 +392,9 @@ export function FilterBar({
           <div style={fieldBox}>
             <Select
               label="Salesperson"
-              options={salespersons.map((o) => ({ value: String(o.salesperson_key), label: String(o.salesperson_name) }))}
-              value={(filters.salespersonKeys ?? []).map(String)}
-              onChange={(v) => onChange({ ...filters, salespersonKeys: v.map(Number) })}
+              options={salespersonOptions(salespersons, isSalesperson ? [] : roleHolders)}
+              value={pickValues(filters)}
+              onChange={(v) => onChange(applyPick(filters, v))}
               multiSelect
               searchable
               {...fieldState(salespersons.length, isSalesperson ? 'Locked to your own record' : undefined)}

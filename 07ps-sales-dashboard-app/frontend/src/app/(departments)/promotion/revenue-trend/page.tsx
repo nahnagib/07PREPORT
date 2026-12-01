@@ -33,6 +33,7 @@ import type { PeriodGranularity, RevenueTrendPeriodPoint, RevenueTrendPeriods, R
 import { DEFAULT_GRANULARITY, formatChange, usePeriodWindow, type PeriodWindowView } from '../../../../lib/periods';
 import { PeriodTrendSelector } from '../../../../components/PeriodTrendSelector';
 import { formatAsp, formatCompactNumber, formatCurrency, formatTimestamp, formatVariance, formatVolume, toSemanticStatus, DISPLAY_LOCALE } from '../../../../lib/format';
+import { pickCount, pickLabels } from '../../../../lib/salespersonPick';
 import { vh } from '../../../../lib/visualHelp';
 
 /** ASP y-axis: plain, unprefixed number -- full LYD/2-decimal precision is reserved for the
@@ -254,9 +255,7 @@ export default function RevenueTrendPage() {
     if (f.salesTeamKeys?.length) {
       add('Branch', filterOptions.branches.data?.filter((b) => f.salesTeamKeys!.includes(b.sales_team_key as string)).map((b) => b.sales_team_name));
     }
-    if (f.salespersonKeys?.length) {
-      add('Salesperson', filterOptions.salespersons.data?.filter((s) => f.salespersonKeys!.includes(s.salesperson_key as number)).map((s) => s.salesperson_name));
-    }
+    if (pickCount(f)) add('Salesperson', pickLabels(f, filterOptions.salespersons.data, filterOptions.roles));
     return parts;
   }
 

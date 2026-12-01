@@ -156,6 +156,23 @@ cached per file and month in `ETL_STRUCTURE_CACHE_DIR`, default the temp folder)
 hierarchy are unchanged. A file with an ERROR is refused at upload (Admin -> Input Files) and fails the run. Without
 those sheets the files are read as before.
 
+## 8b. Role rows and the Salesperson filter (2026-12-01)
+
+- **People table (Salesforce Performance):** every Director, Manager and Team Leader is one main row = their scope
+  (`RoleLevel = Any`: every team they hold a role on, each team once), for target, actual, LY, variance, achievement and
+  tier, with the badge `Name · Manager · 2 teams`. A role holder with their own Salesperson rows gets a second row with
+  the grey `Personal` chip right under it: their own target and sales. The Personal row is a breakdown of the main row
+  (`Scope = Own + Team excl. own`) and is never in `people`, so never in a count, card, chart, ranking or total
+  (backend `roleRows` / `scopePersonRow` in `measures/salesPeoplePerformance.ts`).
+- **LY** of a scope = last year's sales through last year's org, month by month (`fact_org_month` of last year).
+- **Admin target overrides** apply to the scope as the Tachometer applies them (`applyTargetOverrides`), so the main row
+  equals the Salesperson filter's scope pick. Without overrides the directors' scopes add up to the Salesperson rows.
+- **Salesperson filter (every page with the shared filter bar):** `Name · Manager` = `scopeKeys` (the scope:
+  rows whose team, by the seller's team that month, is the person's in that month; `measures/filters.ts scopeClause`),
+  `Name (Personal)` = `salespersonKeys`. Picks are OR-ed. Point in time on sales lines and targets (DateKey / Year-Month);
+  other facts (CRM, NPS) count a team held in any month. Callers limited to some salespeople get neither the entries
+  nor the clause. URL on the People page: `?person=34&view=scope|personal`.
+
 ## 9. Deploy
 
 Order matters: the new ETL always writes `dim_salesperson.left_month`, so **0083 must be applied before the new ETL

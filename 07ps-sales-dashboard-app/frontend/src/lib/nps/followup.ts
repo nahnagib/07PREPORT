@@ -300,6 +300,7 @@ export function apiQuery(global: TachometerFilters, f: FollowupFilters, extra: R
   (global.channelKeys ?? []).forEach((v) => p.append('channelKeys', String(v)));
   (global.salesTeamKeys ?? []).forEach((v) => p.append('salesTeamKeys', v));
   (global.salespersonKeys ?? []).forEach((v) => p.append('salespersonKeys', String(v)));
+  (global.scopeKeys ?? []).forEach((v) => p.append('scopeKeys', String(v)));
   (global.customerKeys ?? []).forEach((v) => p.append('customerKeys', String(v)));
   const own = new URLSearchParams(filtersToSearch({ ...f, view: 'board' }));
   own.forEach((v, k) => p.set(k, v));

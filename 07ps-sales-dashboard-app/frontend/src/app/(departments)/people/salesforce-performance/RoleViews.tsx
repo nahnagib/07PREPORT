@@ -36,6 +36,12 @@ export function RoleBadge({ role, view }: { role: HierarchyRole | null; view?: H
   return text ? <span className={styles.roleBadge} data-testid="role-badge">{text}</span> : null;
 }
 
+/** "Personal" (2026-12-01): a role holder's own Salesperson figures, under their main (scope) row. A neutral chip, so it is
+ * never read as a role. */
+export function PersonalChip() {
+  return <span className={styles.personalChip} data-testid="personal-chip">Personal</span>;
+}
+
 /** Name, role badge and the segmented toggle (Personal | As Team Leader | As Manager | As Director). */
 export function RoleHeader({ role, view, options, onViewChange, onClear, statusLabel, personal }: {
   role: HierarchyRole; view: HierarchyView; options: { value: HierarchyView; label: string }[];
@@ -47,6 +53,7 @@ export function RoleHeader({ role, view, options, onViewChange, onClear, statusL
     <Card className={styles.banner} role="status" data-testid="role-header">
       <strong dir="auto">{role.name}</strong>
       <RoleBadge role={role} view={view === 'personal' ? undefined : view} />
+      {view === 'personal' && <PersonalChip />}
       <div role="radiogroup" aria-label={`View of ${role.name}`} className={styles.viewToggle}>
         {options.map((o) => (
           <button key={o.value} type="button" role="radio" aria-checked={view === o.value}
@@ -83,9 +90,9 @@ export function RoleScope({ role, view, anchorDate, statusLabel, onPickPerson, o
 }) {
   const [open, setOpen] = useState<string | null>(null);
   return (
-    <section aria-label={`${role.name} as ${view.level}`} className={styles.section} data-testid="role-scope">
+    <section aria-label={`${role.name} as ${view.level === 'Any' ? 'all roles' : view.level}`} className={styles.section} data-testid="role-scope">
       <div className={styles.sectionHeader}>
-        <div className={styles.sectionTitle}><h2>As {view.level} · YTD 1 Jan – {anchorDate}</h2></div>
+        <div className={styles.sectionTitle}><h2>{view.level === 'Any' ? 'All roles' : `As ${view.level}`} · YTD 1 Jan – {anchorDate}</h2></div>
         <div className={styles.sectionActions}>
           <span className={styles.muted}>Scope tier</span><TierPill status={view.scope.status} label={statusLabel} />
         </div>

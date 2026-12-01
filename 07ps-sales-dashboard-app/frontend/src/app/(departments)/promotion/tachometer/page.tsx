@@ -33,6 +33,7 @@ import {
   formatTimestamp,
   formatDate,
 } from '../../../../lib/format';
+import { pickCount, pickLabels } from '../../../../lib/salespersonPick';
 import { vh } from '../../../../lib/visualHelp';
 
 /* Cards now fill their grid cells without constraint. Grid proportions (1.5fr 260px 1.5fr)
@@ -202,12 +203,7 @@ export default function TachometerPage() {
     }
 
     // Salesperson
-    if (filters.salespersonKeys?.length) {
-      const labels = filterOptions.salespersons.data
-        ?.filter((s) => filters.salespersonKeys!.includes(s.salesperson_key as number))
-        .map((s) => s.salesperson_name);
-      if (labels?.length) parts.push(`Salesperson: ${labels.join(', ')}`);
-    }
+    if (pickCount(filters)) parts.push(`Salesperson: ${pickLabels(filters, filterOptions.salespersons.data, filterOptions.roles).join(', ')}`);
 
     return parts;
   }

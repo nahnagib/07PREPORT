@@ -4,6 +4,7 @@ import { setPdfExportContextProvider } from '@07ps/ui';
 import { useAuth } from '../lib/AuthProvider';
 import { useFilterOptions } from '../lib/hooks';
 import { useFilterState, useScopedFilterOptions } from './FilterProvider';
+import { pickCount, pickLabels } from '../lib/salespersonPick';
 
 /**
  * Registers the app-wide PDF export context (see packages/ui/src/pdfExportContext.ts) so every
@@ -39,7 +40,7 @@ export function PdfExportContextBridge() {
       add('Customer Group', filters.segmentKeys, o.customerGroups.data?.filter((s) => filters.segmentKeys!.includes(s.segment_key as number)).map((s) => s.segment_name as string));
       add('Distribution Channel', filters.channelKeys, o.distributionChannels.data?.filter((c) => filters.channelKeys!.includes(c.channel_key as number)).map((c) => c.channel_name as string));
       add('Branch', filters.salesTeamKeys, o.branches.data?.filter((b) => filters.salesTeamKeys!.includes(b.sales_team_key as string)).map((b) => b.sales_team_name as string));
-      add('Salesperson', filters.salespersonKeys, o.salespersons.data?.filter((s) => filters.salespersonKeys!.includes(s.salesperson_key as number)).map((s) => s.salesperson_name as string));
+      if (pickCount(filters)) parts.push(`Salesperson: ${pickLabels(filters, o.salespersons.data, o.roles).join(', ')}`);
 
       return { filterParts: parts, exportedByEmail: u?.email ?? null };
     });

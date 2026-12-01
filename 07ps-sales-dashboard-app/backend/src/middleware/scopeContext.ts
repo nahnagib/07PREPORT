@@ -130,11 +130,18 @@ export function resolveScopedFilters(req: Request, res: Response, next: NextFunc
     salesTeamKeys: parseStringArray(q.salesTeamKeys),
     salespersonKeys: parseNumberArray(q.salespersonKeys),
     customerKeys: parseNumberArray(q.customerKeys),
+    scopeKeys: parseNumberArray(q.scopeKeys).filter((k) => Number.isSafeInteger(k) && k > 0),
   };
 
   try {
     const roleScoped = applyRoleDataScope(rawFilters, req.userContext.dataScopeRules ?? []);
     req.scopedFilters = applySalespersonLock(roleScoped, req.userContext);
+    // A role scope (scopeKeys, 2026-12-01) is OR-ed with the picked salespeople, so it is only for callers who may see
+    // every salesperson: a role or a lock that limits the salespeople drops it (the scope would widen their view).
+    if (req.scopedFilters.scopeKeys?.length
+      && applySalespersonLock(applyRoleDataScope({}, req.userContext.dataScopeRules ?? []), req.userContext).salespersonKeys?.length) {
+      req.scopedFilters = { ...req.scopedFilters, scopeKeys: undefined };
+    }
   } catch (err) {
     if (err instanceof SalespersonLockError || err instanceof DataScopeError) {
       res.status(403).json({ error: 'Forbidden: request is outside your assigned scope.' });

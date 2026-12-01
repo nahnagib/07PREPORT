@@ -36,6 +36,7 @@ import { useAuth } from '../../../../lib/AuthProvider';
 import { PermissionGuard } from '../../../../components/AuthGuard';
 import { useCriticalNumberOverview, useRefreshStatus } from '../../../../lib/hooks';
 import { APP_TIMEZONE, formatCompactCurrency, formatCurrency, formatDate, formatVariance, formatTimestamp, toSemanticStatus } from '../../../../lib/format';
+import { pickCount, pickLabels } from '../../../../lib/salespersonPick';
 import type { CriticalNumberOverview } from '../../../../lib/api';
 import { criticalNumberShareLabel } from '../../../../lib/criticalNumberShare';
 import { MissingTrendModal, type MissingTrendMetric } from '../../../../components/criticalNumber/MissingTrendModal';
@@ -279,12 +280,7 @@ export default function CriticalNumberPage() {
       if (labels?.length) parts.push(`Branch: ${labels.join(', ')}`);
     }
 
-    if (filters.salespersonKeys?.length) {
-      const labels = filterOptions.salespersons.data
-        ?.filter((s) => filters.salespersonKeys!.includes(s.salesperson_key as number))
-        .map((s) => s.salesperson_name);
-      if (labels?.length) parts.push(`Salesperson: ${labels.join(', ')}`);
-    }
+    if (pickCount(filters)) parts.push(`Salesperson: ${pickLabels(filters, filterOptions.salespersons.data, filterOptions.roles).join(', ')}`);
 
     return parts;
   }

@@ -25,7 +25,7 @@ import {
   type TargetFigures,
   type ValueVolume,
 } from './tachometer';
-import { buildWhereClause, dateOnlyUTC, lmtdWindow, lytdWindow, monthElapsedFraction, mtdWindow, ytdWindow, type Filters } from './filters';
+import { buildWhereClause, SCOPE_MONTH, dateOnlyUTC, lmtdWindow, lytdWindow, monthElapsedFraction, mtdWindow, ytdWindow, type Filters } from './filters';
 import {
   anchorToday,
   byPeriod,
@@ -77,7 +77,7 @@ export interface RevenueTrendPeriods {
 }
 
 async function valueVolumeByPeriod(pool: Pool, g: PeriodGranularity, from: string, to: string, filters: Filters, interval?: string) {
-  const { clause, params } = buildWhereClause(filters, 'fsl', true);
+  const { clause, params } = buildWhereClause(filters, 'fsl', true, { monthExpr: SCOPE_MONTH.dateKey('fsl') });
   const dateExpr = interval ? `DATE_ADD(dd.Date, ${interval})` : 'dd.Date';
   const range = periodRangeSql('dd.Date', from, to);
   const [rows] = await pool.query(

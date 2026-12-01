@@ -142,7 +142,13 @@
 
 /* Role views (2026-11-29): Personal | As Manager toggle, role badge, the three scope cards, teams, hierarchy breadcrumb. */
 .roleBadge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
-  white-space: nowrap; color: var(--ps-color-text); background: var(--ps-color-muted-bg); border: 1px solid var(--ps-color-border); }
+  white-space: nowrap; color: var(--ps-color-text); background: color-mix(in srgb, var(--ps-color-accent) 12%, var(--ps-card-bg));
+  border: 1px solid color-mix(in srgb, var(--ps-color-accent) 40%, var(--ps-card-bg)); }
+/* Personal (2026-12-01): a role holder's own figures. Neutral grey, dashed: never read as a role badge. */
+.personalChip { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 4px; font-size: 11px; font-weight: 600;
+  white-space: nowrap; color: var(--ps-color-muted-text); background: var(--ps-color-muted-bg); border: 1px dashed var(--ps-color-border); }
+.personalName { display: inline-flex; align-items: center; gap: 4px; padding-inline-start: 14px; color: var(--ps-color-muted-text); }
+.personalConnector { color: var(--ps-color-border); font-weight: 700; }
 .viewToggle { display: inline-flex; border: 1px solid var(--ps-color-border); border-radius: 6px; overflow: hidden; flex-wrap: wrap; }
 .viewOption { border: none; background: var(--ps-color-surface); color: var(--ps-color-text); font: inherit; font-size: 12px; font-weight: 600;
   padding: 5px 12px; cursor: pointer; }

@@ -30,6 +30,7 @@ describe('resolveScopedFilters -- default "All filters" baseline', () => {
       salesTeamKeys: [],
       salespersonKeys: [],
       customerKeys: [],
+      scopeKeys: [],
     });
 
     // This is the critical regression case: with the frontend's default "All" state (no filter
@@ -116,6 +117,7 @@ describe('resolveScopedFilters -- role data scope (role_data_scope rules)', () =
       salesTeamKeys: [],
       salespersonKeys: [],
       customerKeys: [],
+      scopeKeys: [],
     });
   });
 
