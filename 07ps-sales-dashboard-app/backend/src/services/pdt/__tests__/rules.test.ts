@@ -13,7 +13,11 @@ import {
   computeKpis,
   daysBetween,
   familyStageMatrix,
-  forcedHealth,
+  autoStatus,
+  effectiveStatus,
+  expectedStageIndex,
+  launchHeatmap,
+  STAGES,
   isOverdue,
   isStale,
   isValidIsoDate,
@@ -37,7 +41,11 @@ type Fam = keyof typeof FAM;
 
 function p(id: number, name: string, family: Fam, stage: StageCode, owner: string | null, priority: PriorityCode | null, health: HealthCode | null, readiness: number | null, target: string | null, actual: string | null = null): Product {
   return {
-    productId: id, code: `XT-${String(id).padStart(3, '0')}`, name, familyId: FAM[family], family, subfamily: `${family} sub`, brand: id <= 3 ? 'Xtreme' : UNASSIGNED_BRAND, ownerUserId: null, ownerName: owner, priority, stage, health,
+    productId: id, code: `XT-${String(id).padStart(3, '0')}`, name, familyId: FAM[family], family, subfamily: `${family} sub`, brand: id <= 3 ? 'Xtreme' : UNASSIGNED_BRAND, ownerUserId: null, ownerName: owner, priority, stage,
+    // the effective status as loaded: launched -> LAUNCHED, blank -> NOT_SET (no start date)
+    launched: stage === 'LAUNCHED', stageIndex: STAGES.indexOf(stage as (typeof STAGES)[number]) + 1, stageCount: 6,
+    health: stage === 'LAUNCHED' ? 'LAUNCHED' : health ?? 'NOT_SET', autoStatus: health ?? 'NOT_SET', statusOverride: health === 'BLOCKED' ? 'BLOCKED' : null,
+    overrideBy: null, overrideAt: null, overrideReason: null, startDate: health ? '2026-01-01' : null,
     readinessPct: readiness, targetLaunch: target, actualLaunch: actual, projectType: 'PLANNED', nextStep: null, nextStepDue: null, healthReviewRequired: false,
     stageSince: '2026-10-01', lastUpdateAt: '2026-11-10', createdOn: '2026-09-01',
   };
@@ -91,6 +99,8 @@ describe('KPIs (portfolio row + status row)', () => {
       total: 7, inMarket: 2, active: 3, planned: 2, plannedNoDate: 0, plannedBeyond: 1, plannedPassed: 1,
       // on track: XT-006 (planned, not launched); launched XT-001/002 are on track too but not counted
       onTrack: 1, needAttention: 2, upcomingLaunches: 3, healthNotSet: 2, targetPassed: 1,
+      // 2026-12-01: need attention split (XT-003 at risk, XT-007 blocked), no canceled, start date not set XT-004 / XT-005
+      canceled: 0, atRisk: 1, blocked: 1, startDateNotSet: 2, otherStatus: 0,
     });
   });
   it('adds up: total = in market + active + planned, with and without filters', () => {
@@ -233,14 +243,6 @@ describe('product validation', () => {
   });
 });
 
-describe('blocker rule', () => {
-  it('forces Blocked only for an unresolved Blocker, never for a decision', () => {
-    expect(forcedHealth([{ kind: 'BLOCKER', status: 'OPEN' }])).toBe('BLOCKED');
-    expect(forcedHealth([{ kind: 'BLOCKER', status: 'IN_PROGRESS' }])).toBe('BLOCKED');
-    expect(forcedHealth([{ kind: 'BLOCKER', status: 'RESOLVED' }, { kind: 'DECISION', status: 'OPEN' }])).toBeNull();
-  });
-});
-
 describe('stale and overdue', () => {
   it('is stale from the 14th day without an update, never when launched', () => {
     expect(isStale({ ...SET[2], lastUpdateAt: '2026-11-05' }, TODAY, 14)).toBe(false);
@@ -287,5 +289,76 @@ describe('stage timeline', () => {
       '2026-11-15',
     );
     expect(t.map((x) => [x.toStage, x.days, x.current])).toEqual([['IDEA', 10, false], ['RESEARCH', 35, true]]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Status (2026-12-01): start date + target launch + stage; manual override
+// ---------------------------------------------------------------------------------------------------------------------
+describe('automatic status (On Track / At Risk)', () => {
+  // 1 Jan -> 30 Jun = 180 days over 6 stages = 30 days a stage; 15 March = day 73 -> stage 3 expected
+  const base = { startDate: '2026-01-01', targetLaunch: '2026-06-30', stageCount: 6, launched: false };
+  it('on schedule: the expected stage or later', () => {
+    expect(expectedStageIndex('2026-01-01', '2026-06-30', 6, '2026-03-15')).toBe(3);
+    expect(autoStatus({ ...base, stageIndex: 3 }, '2026-03-15')).toBe('ON_TRACK');
+    expect(autoStatus({ ...base, stageIndex: 4 }, '2026-03-15')).toBe('ON_TRACK');
+  });
+  it('one stage behind = At Risk', () => {
+    expect(autoStatus({ ...base, stageIndex: 2 }, '2026-03-15')).toBe('AT_RISK');
+  });
+  it('target date passed and not launched = At Risk, whatever the stage', () => {
+    expect(autoStatus({ ...base, stageIndex: 5 }, '2026-07-01')).toBe('AT_RISK');
+  });
+  it('launched: no risk status', () => {
+    expect(autoStatus({ ...base, stageIndex: 6, launched: true }, '2026-09-01')).toBe('LAUNCHED');
+  });
+  it('missing start date or target launch = Not set', () => {
+    expect(autoStatus({ ...base, startDate: null, stageIndex: 3 }, '2026-03-15')).toBe('NOT_SET');
+    expect(autoStatus({ ...base, targetLaunch: null, stageIndex: 3 }, '2026-03-15')).toBe('NOT_SET');
+  });
+  it('N is read from the list: 7 stages make the slices shorter', () => {
+    // 180 / 7 = 25.7 days a stage: 15 March (day 73) -> stage 3 still; 25 March (day 83) -> stage 3 with 6, stage 4 with 7
+    expect(expectedStageIndex('2026-01-01', '2026-06-30', 7, '2026-03-15')).toBe(3);
+    expect(expectedStageIndex('2026-01-01', '2026-06-30', 6, '2026-03-25')).toBe(3);
+    expect(expectedStageIndex('2026-01-01', '2026-06-30', 7, '2026-03-25')).toBe(4);
+    expect(autoStatus({ ...base, stageCount: 7, stageIndex: 3 }, '2026-03-25')).toBe('AT_RISK');
+    expect(autoStatus({ ...base, stageCount: 6, stageIndex: 3 }, '2026-03-25')).toBe('ON_TRACK');
+  });
+  it('before the start date the first stage is enough; never past the last stage', () => {
+    expect(expectedStageIndex('2026-01-01', '2026-06-30', 6, '2025-12-01')).toBe(1);
+    expect(expectedStageIndex('2026-01-01', '2026-06-30', 6, '2026-06-30')).toBe(6);
+  });
+});
+
+describe('manual status override', () => {
+  it('override set: it wins over the automatic status; cleared: the automatic one again', () => {
+    expect(effectiveStatus('ON_TRACK', 'BLOCKED', false)).toBe('BLOCKED');
+    expect(effectiveStatus('AT_RISK', 'ON_TRACK', false)).toBe('ON_TRACK');
+    expect(effectiveStatus('AT_RISK', null, false)).toBe('AT_RISK');
+    expect(effectiveStatus('NOT_SET', 'CANCELED', false)).toBe('CANCELED');
+    expect(effectiveStatus('LAUNCHED', 'CANCELED', true)).toBe('LAUNCHED');
+  });
+});
+
+describe('cards add up and canceled products leave the pipeline', () => {
+  const canceled = { ...p(8, 'Old Primer', 'Flooring', 'DEVELOPMENT', null, null, 'ON_TRACK', null, '2026-12-05'), health: 'CANCELED', statusOverride: 'CANCELED' };
+  const all = [...SET, canceled];
+  it('On Track + Need attention + Launched + Canceled + Not set = Total', () => {
+    const k = computeKpis(all, TODAY, DEFAULT_SETTINGS);
+    expect(k.onTrack + k.needAttention + k.inMarket + k.canceled + k.healthNotSet + k.otherStatus).toBe(k.total);
+    expect([k.total, k.canceled]).toEqual([8, 1]);
+    // In Progress / Planned / launches leave it out; Total keeps it
+    expect(k.active + k.planned + k.inMarket).toBe(k.total - k.canceled);
+    expect(kpiSets(all, TODAY, DEFAULT_SETTINGS).upcomingLaunches).not.toContain('XT-008');
+  });
+  it('the heatmap holds launched + planned (not canceled) products, overdue marked', () => {
+    const h = launchHeatmap(all, TODAY);
+    const cells = h.years.flatMap((y) => y.cells);
+    const launched = cells.reduce((n, c) => n + c.launched.length, 0);
+    const planned = cells.reduce((n, c) => n + c.planned.length, 0);
+    expect([launched, planned]).toEqual([2, 5]); // XT-008 canceled is out
+    expect(h.years[0].year).toBe(2023);
+    expect(h.years.at(-1)!.year).toBe(2028);
+    expect(h.years.find((y) => y.year === 2026)!.cells[5].overdue).toEqual(['XT-004']);
   });
 });

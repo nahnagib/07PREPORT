@@ -1,11 +1,12 @@
 'use client';
 import React, { useEffect, useState } from 'react';
-import { Button, ConfirmDialog, LoadingSkeleton } from '@07ps/ui';
+import { Button, ConfirmDialog, LoadingSkeleton, VisualInfoIcons } from '@07ps/ui';
 import { useAuth } from '../../lib/AuthProvider';
 import { ENTRY } from '../../lib/pdp/api';
 import { errorText, usePdp } from '../../lib/pdp/hooks';
-import { TRACKER, trackerCall, type BlockerRow, type HealthCode, type HealthNotice, type Options, type ProductDetail, type StageCode, type StatusUpdateRow } from '../../lib/pdt/api';
-import { Chip, HealthChip, PriorityText, Readiness, StageChip, fmtDay, fmtStamp, type Lookup } from './common';
+import { TRACKER, trackerCall, type BlockerRow, type HealthNotice, type Options, type ProductDetail, type StageCode, type StatusUpdateRow } from '../../lib/pdt/api';
+import { Chip, HealthChip, PriorityText, Readiness, StageChip, fmtDay, fmtStamp, manualNote, type Lookup } from './common';
+import { vh } from '../../lib/visualHelp';
 import { BlockerForm, ProductForm, ResolveForm, StageForm, UpdateForm } from './forms';
 import s from './Pdt.module.css';
 
@@ -95,7 +96,7 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, onDel
             {p && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
                 <StageChip code={p.stage} lookup={lookup} />
-                <HealthChip code={p.health} lookup={lookup} />
+                <HealthChip code={p.health} lookup={lookup} product={p} />
                 {p.stale && <Chip color="var(--ps-color-alert)">No update</Chip>}
               </div>
             )}
@@ -110,23 +111,17 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, onDel
 
         {d && p && mode.kind === 'edit' && <ProductForm options={options} lookup={lookup} detail={d} onSaved={() => saved('Saved.')} onCancel={() => setMode({ kind: 'view' })} />}
         {d && p && mode.kind === 'stage' && <StageForm product={p} lookup={lookup} initialStage={mode.to} onSaved={() => saved('Stage changed.')} onCancel={() => setMode({ kind: 'view' })} />}
-        {d && p && mode.kind === 'update' && <UpdateForm detail={d} lookup={lookup} today={today} existing={mode.existing} onSaved={() => saved('Update saved. The dashboard now shows its health and readiness.')} onCancel={() => setMode({ kind: 'view' })} />}
+        {d && p && mode.kind === 'update' && <UpdateForm detail={d} lookup={lookup} today={today} existing={mode.existing} onSaved={() => saved('Update saved. The dashboard now shows its readiness.')} onCancel={() => setMode({ kind: 'view' })} />}
         {d && p && mode.kind === 'blocker' && <BlockerForm options={options} productCode={p.code} existing={mode.existing} onSaved={blockerSaved} onCancel={() => setMode({ kind: 'view' })} />}
         {d && p && mode.kind === 'resolve' && <ResolveForm blocker={mode.blocker} today={today} onSaved={blockerSaved} onCancel={() => setMode({ kind: 'view' })} />}
 
         {d && p && mode.kind === 'view' && (
           <>
-            {p.healthReviewRequired && edit && (
-              <div className={s.card} style={{ padding: 14 }} role="status">
-                <b>The last Blocker is closed.</b> <span className={s.muted}>Set the product&apos;s health:</span>
-                <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-                  {lookup.health.filter((h) => h.code !== 'BLOCKED').map((h) => (
-                    <Button key={h.code} variant="secondary" disabled={busy} onClick={() => run(() => trackerCall(`/products/${p.code}`, token, 'PATCH', { health: h.code as HealthCode }), `Health set to ${h.label}.`)}>
-                      {h.label}
-                    </Button>
-                  ))}
-                </div>
-              </div>
+            {/* Status (2026-12-01): automatic; Admin / Data editor can force it and reset it to automatic. */}
+            {!p.launched && (
+              <StatusControl product={p} lookup={lookup} canSet={edit} busy={busy}
+                onSet={(status, reason) => run(() => trackerCall(`/products/${p.code}/status`, token, 'PUT', { status, reason }), 'Status set by hand.')}
+                onReset={() => run(() => trackerCall(`/products/${p.code}/status`, token, 'DELETE'), 'Status back to automatic.')} />
             )}
 
             {(edit || create) && (
@@ -149,7 +144,8 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, onDel
               <dt>Owner</dt><dd>{p.ownerName ?? <span className={s.muted}>Not set</span>}</dd>
               <dt>Priority</dt><dd><PriorityText code={p.priority} lookup={lookup} /></dd>
               <dt>Readiness</dt><dd><Readiness pct={p.readinessPct} /></dd>
-              <dt>Project type</dt><dd>{lookup.label('project_type', p.projectType) || '—'}</dd>
+              <dt>Brand</dt><dd>{p.brand}</dd>
+              <dt>Start date</dt><dd>{fmtDay(p.startDate) || <span className={s.muted}>Not set</span>}</dd>
               <dt>Target launch</dt><dd>{fmtDay(p.targetLaunch) || '—'}</dd>
               {p.actualLaunch && (<><dt>Actual launch</dt><dd>{fmtDay(p.actualLaunch)}</dd></>)}
               {p.nextStep && (<><dt>Next step</dt><dd>{p.nextStep}{p.nextStepDue ? ` · due ${fmtDay(p.nextStepDue)}` : ''}</dd></>)}
@@ -252,5 +248,42 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, onDel
         onCancel={() => setConfirm(null)}
       />
     </>
+  );
+}
+
+/**
+ * The product's status (2026-12-01): the automatic one (start date, target launch, stage: each stage an equal share of
+ * the time), or a status set by hand with who / when / why. Admin and Data editor (entry Edit) set any status or reset
+ * it to automatic; everyone else only reads it.
+ */
+function StatusControl({ product, lookup, canSet, busy, onSet, onReset }: {
+  product: ProductDetail['product']; lookup: Lookup; canSet: boolean; busy: boolean;
+  onSet: (status: string, reason: string) => void; onReset: () => void;
+}) {
+  const [status, setStatus] = useState(product.statusOverride ?? '');
+  const [reason, setReason] = useState(product.overrideReason ?? '');
+  const auto = product.autoStatus ?? null;
+  return (
+    <div className={s.card} style={{ padding: 14 }} data-testid="pdt-status-control">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <b>Status</b> <HealthChip code={product.health} lookup={lookup} product={product} />
+        <VisualInfoIcons title="Status" {...vh('productDevelopment.statusField')} size={12} />
+        {product.statusOverride && (
+          <span className={s.muted}>Automatic would be: {auto === 'NOT_SET' ? 'Status not set' : lookup.label('status', auto) || '—'}</span>
+        )}
+      </div>
+      {product.statusOverride && <div className={s.muted} style={{ marginTop: 6 }}>{manualNote(product)}</div>}
+      {canSet && (
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select aria-label="Set the status by hand" className={s.select} style={{ width: 160 }} value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">Pick a status…</option>
+            {lookup.health.map((h) => <option key={h.code} value={h.code ?? ''}>{h.label}</option>)}
+          </select>
+          <input aria-label="Reason (optional)" className={s.input} style={{ flex: '1 1 160px' }} placeholder="Reason (optional)" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+          <Button variant="secondary" disabled={busy || !status} onClick={() => onSet(status, reason)}>Set by hand</Button>
+          {product.statusOverride && <Button variant="secondary" disabled={busy} onClick={onReset}>Reset to automatic</Button>}
+        </div>
+      )}
+    </div>
   );
 }

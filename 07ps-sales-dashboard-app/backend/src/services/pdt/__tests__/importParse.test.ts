@@ -67,7 +67,8 @@ describe.skipIf(!existsSync(DELIVERED))('the file as delivered', () => {
     // Excel % cells (1 = 100%) for launched products; blanks stay "not set".
     const launched = parsed.products.filter((p) => p.stage === 'LAUNCHED');
     expect(launched.every((p) => p.readinessPct === 100 && p.actualLaunch !== null)).toBe(true);
-    expect(parsed.products.filter((p) => p.health === null)).toHaveLength(42);
+    // an old file (Health + Project type columns): its On track / blank values are automatic statuses, nothing is set by hand
+    expect(parsed.products.filter((p) => p.health === null)).toHaveLength(55);
     // Brand (column U, after Flag): blank until the business fills it in.
     expect(parsed.products.every((p) => p.brand === 'Unassigned')).toBe(true);
   });
@@ -100,7 +101,9 @@ describe('row validation', () => {
   it('reads a correct row, normalising readiness and dates', async () => {
     const parsed = await parseWorkbook(await book({ products: [row(), row({ 0: 'xt-002', 1: 'Second', 9: '45%', 10: '15/12/2026', 5: 'launch READY' })] }));
     expect(parsed.errors).toEqual([]);
-    expect(parsed.products[0]).toMatchObject({ code: 'XT-001', stage: 'TESTING', health: 'AT_RISK', priority: 'HIGH', readinessPct: 70, targetLaunch: '2027-03-01', nextStepDue: '2026-12-10', projectType: 'PLANNED', lastEditedOn: '2026-11-18' });
+    expect(parsed.products[0]).toMatchObject({ code: 'XT-001', stage: 'TESTING', health: null, priority: 'HIGH', readinessPct: 70, targetLaunch: '2027-03-01', nextStepDue: '2026-12-10', lastEditedOn: '2026-11-18' });
+    // At risk in the old Health column is automatic now: no manual status; Project type is ignored
+    expect(parsed.products[0]).not.toHaveProperty('projectType');
     expect(parsed.products[1]).toMatchObject({ code: 'XT-002', stage: 'LAUNCH_READY', readinessPct: 45, targetLaunch: '2026-12-15' });
   });
 
@@ -122,7 +125,7 @@ describe('row validation', () => {
     expect(parsed.errors.map((e) => [e.row, `${e.field}:${e.code}`])).toEqual([
       [2, 'Code:product.codeRequired'],
       [3, 'Pipeline stage:product.stageInvalid'],
-      [4, 'Health:product.healthInvalid'],
+      [4, 'Health:product.statusInvalid'],
       [5, 'Readiness %:product.readinessInvalid'],
       [6, 'Target launch date:date.invalid'],
       [7, 'Target launch date:product.targetRequired'],
@@ -170,5 +173,24 @@ describe('row validation', () => {
 
   it('knows every stage label', () => {
     expect(STAGES).toHaveLength(6);
+  });
+});
+
+describe('Status, Start date and the renamed stage (2026-12-01)', () => {
+  it('reads Status (Blocked / Canceled set by hand), Start date, and "Launch ready" as Pre launch activities', async () => {
+    const headers = PRODUCT_HEADERS.map((h) => (h === 'Health' ? 'Status' : h === 'Project type' ? 'Start date' : h));
+    const parsed = await parseWorkbook(await book({ productHeaders: headers, products: [
+      row({ 0: 'XT-001', 5: 'Launch ready', 6: 'Blocked', 12: d('2026-02-01') }),
+      row({ 0: 'XT-002', 6: 'Canceled', 12: null }),
+      row({ 0: 'XT-003', 6: 'On Track', 12: null }),
+    ] }));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.products.map((p) => [p.stage, p.health])).toEqual([['LAUNCH_READY', 'BLOCKED'], ['TESTING', 'CANCELED'], ['TESTING', null]]);
+    expect(parsed.products[0].startDate).toBe('2026-02-01');
+  });
+  it('a file without Status / Health / Project type / Start date still imports (they are optional)', async () => {
+    const headers = PRODUCT_HEADERS.filter((h) => !['Health', 'Project type'].includes(h));
+    const parsed = await parseWorkbook(await book({ productHeaders: headers, products: [] }));
+    expect(parsed.errors).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 'use client';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ChartPanel, EmptyState, ErrorState, GroupedBarChart, KpiTile, LoadingSkeleton, type GroupedBarChartPoint, type SemanticStatus } from '@07ps/ui';
+import { EmptyState, ErrorState, KpiTile, LoadingSkeleton, VisualInfoIcons, exportElementAsImage, type SemanticStatus } from '@07ps/ui';
 import { useAuth } from '../../lib/AuthProvider';
 import { BASE, ENTRY } from '../../lib/pdp/api';
 import { usePdp } from '../../lib/pdp/hooks';
@@ -11,6 +11,8 @@ import { FilterBar, fmtDay, fmtMonth, fmtStamp, useLookup } from './common';
 import { DrillModal } from './DrillModal';
 import { ProductDrawer } from './ProductDrawer';
 import { StagePipeline, stageFromParam, stageToParam } from './StageSummary';
+import { LaunchHeatmap, type HeatGrain, type HeatKind, type HeatSelection } from './LaunchHeatmap';
+import { vh, type VisualHelpId } from '../../lib/visualHelp';
 import s from './Pdt.module.css';
 
 /** What the open details table shows. */
@@ -18,18 +20,28 @@ type Drill =
   | { kind: 'kpi'; key: KpiKey }
   | { kind: 'stage'; stage: StageCode }
   | { kind: 'family'; familyId: number | null; family: string; stage?: StageCode }
-  | { kind: 'year'; year: number };
+  | { kind: 'heat'; sel: HeatSelection };
 
 const KPI_LABEL: Record<KpiKey, string> = {
   total: 'Total products',
   inMarket: 'Launched',
   active: 'In Progress',
   planned: 'Planned',
-  onTrack: 'On track',
+  onTrack: 'On Track',
   needAttention: 'Need attention',
+  canceled: 'Canceled',
   upcomingLaunches: 'Launches in next 90 days',
-  healthNotSet: 'Health not set',
+  healthNotSet: 'Status not set',
+  startDateNotSet: 'Start date not set',
+  otherStatus: 'Other manual status',
 };
+
+/** The "i" of each card. */
+const KPI_HELP: Partial<Record<KpiKey, VisualHelpId>> = {
+  total: 'productDevelopment.total', inMarket: 'productDevelopment.inMarket', active: 'productDevelopment.active', planned: 'productDevelopment.planned',
+  onTrack: 'productDevelopment.onTrack', needAttention: 'productDevelopment.needAttention', canceled: 'productDevelopment.canceled', upcomingLaunches: 'productDevelopment.upcoming',
+};
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** The ?stage= of the current URL (deep link to a stage). */
 function stageInUrl(): StageCode | null {
@@ -108,13 +120,17 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
         const inFamily = all.filter((p) => p.familyId === drill.familyId && (!drill.stage || p.stage === drill.stage));
         return { title: drill.stage ? `${drill.family} · ${lookup.label('stage', drill.stage)}` : drill.family, products: inFamily, file: 'product-development-family' };
       }
-      case 'year':
+      case 'heat': {
+        const { sel } = drill;
+        const period = sel.from === sel.to ? `${MONTH_NAMES[sel.from - 1]} ${sel.year}` : `Q${Math.ceil(sel.to / 3)} ${sel.year}`;
+        const what = sel.kind === 'launched' ? 'Launched' : sel.kind === 'planned' ? 'Planned' : 'Launches';
         return {
-          title: `Launches in ${drill.year}`,
-          subtitle: 'Launched that year (actual launch date) and not launched yet with a target date that year.',
-          products: all.filter((p) => (p.stage === 'LAUNCHED' ? p.actualLaunch : p.targetLaunch)?.startsWith(String(drill.year))),
-          file: `product-development-launches-${drill.year}`,
+          title: `${what} · ${period}`,
+          subtitle: 'Launched on the actual launch date; planned (not launched, not canceled) on the target launch date.',
+          products: sel.codes.map((c) => byCode.get(c)).filter((p): p is Product => Boolean(p)),
+          file: `product-development-launches-${sel.year}-${sel.from}`,
         };
+      }
       default:
         return null;
     }
@@ -126,6 +142,8 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
 
   const kpiActive = (key: KpiKey) => drill?.kind === 'kpi' && drill.key === key;
   const kpi = (key: KpiKey, value: number, status: SemanticStatus, footnote?: string) => (
+    <div className={s.kpiWrap} key={key}>
+    {KPI_HELP[key] && <span className={s.kpiInfo}><VisualInfoIcons title={KPI_LABEL[key]} {...vh(KPI_HELP[key]!)} size={12} /></span>}
     <button
       key={key}
       type="button"
@@ -136,14 +154,26 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
     >
       <KpiTile label={key === 'upcomingLaunches' && d ? `Launches in next ${d.settings.upcomingWindowDays} days` : KPI_LABEL[key]} value={String(value)} status={status} footnote={footnote} />
     </button>
+    </div>
   );
+  const note = (key: KpiKey, label: string, n: number) => (n > 0 ? (
+    <button key={key} type="button" className={`${s.noteBtn}${kpiActive(key) ? ` ${s.noteBtnActive}` : ''}`} onClick={() => setDrill({ kind: 'kpi', key })} data-testid={`pdt-note-${key}`}>
+      {label}: <b>{n}</b>
+    </button>
+  ) : null);
+  const [heatKind, setHeatKind] = useState<HeatKind>('all');
+  const [heatGrain, setHeatGrain] = useState<HeatGrain>('month');
+  const heatRef = useRef<HTMLDivElement>(null);
+  const names = useMemo(() => new Map((d?.tracker ?? []).map((p) => [p.code, p.name])), [d]);
 
-  // ---- charts ----
-  const yearPoints: GroupedBarChartPoint[] = (d?.byYear ?? []).filter((y) => y.launched + y.planned > 0).map((y) => ({ label: String(y.year), launched: y.launched, planned: y.planned }));
   const roadmapCount = d ? d.roadmap.months.reduce((n, m) => n + m.products.length, 0) : 0;
 
   return (
     <div className={s.stack} data-testid="pdt-dashboard">
+      <div className={s.headHelp} data-testid="pdt-page-help">
+        <VisualInfoIcons title="Product Development Plan: how to use this page" {...vh('productDevelopment.page')} />
+        <span>How to use this page</span>
+      </div>
       <FilterBar filters={filters} onChange={setFilters} lookup={lookup} options={options} infoText={d ? `Last Excel import: ${d.lastImport ? fmtStamp(d.lastImport) : 'never'}` : undefined} />
 
       {notice && <div className={s.badge} role="status" style={{ padding: '8px 10px', fontSize: 13, width: 'fit-content' }}>{notice}</div>}
@@ -165,26 +195,28 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
               <ExportButtons label="dashboard" xlsxText="Export dashboard" onXlsx={() => trackerDownload(`/dashboard/export${query}`, token, 'product-development-dashboard.xlsx')} />
             </div>
             <div className={s.kpiRow} data-testid="pdt-kpi-portfolio">
-              {kpi('total', d.kpis.total, 'neutral')}
+              {kpi('total', d.kpis.total, 'neutral', d.kpis.canceled ? `incl. ${d.kpis.canceled} canceled` : undefined)}
               {kpi('inMarket', d.kpis.inMarket, 'success', 'Already In Market')}
               {kpi('active', d.kpis.active, 'neutral', 'To be launched within 12 months')}
               {kpi('planned', d.kpis.planned, 'neutral', `No date ${d.kpis.plannedNoDate} · >12 months ${d.kpis.plannedBeyond} · Date passed ${d.kpis.plannedPassed}`)}
             </div>
-            <div className={s.kpiRow3} data-testid="pdt-kpi-status">
+            <div className={s.kpiRow4} data-testid="pdt-kpi-status">
               {kpi('onTrack', d.kpis.onTrack, 'success', 'Not launched')}
-              {kpi('needAttention', d.kpis.needAttention, d.kpis.needAttention > 0 ? 'watch' : 'neutral', 'At risk or blocked')}
+              {kpi('needAttention', d.kpis.needAttention, d.kpis.needAttention > 0 ? 'watch' : 'neutral',
+                `At risk ${d.kpis.atRisk} · Blocked ${d.kpis.blocked}${d.kpis.needAttention - d.kpis.atRisk - d.kpis.blocked > 0 ? ` · Other ${d.kpis.needAttention - d.kpis.atRisk - d.kpis.blocked}` : ''}`)}
+              {kpi('canceled', d.kpis.canceled, 'neutral', 'Set by hand')}
               {kpi('upcomingLaunches', d.kpis.upcomingLaunches, 'neutral', 'Same as the roadmap')}
             </div>
-            {d.kpis.healthNotSet > 0 && (
-              <button type="button" className={`${s.noteBtn}${kpiActive('healthNotSet') ? ` ${s.noteBtnActive}` : ''}`} onClick={() => setDrill({ kind: 'kpi', key: 'healthNotSet' })} data-testid="pdt-health-not-set">
-                Health not set: <b>{d.kpis.healthNotSet}</b>
-              </button>
-            )}
+            <div className={s.notes} data-testid="pdt-notes">
+              {note('healthNotSet', 'Status not set', d.kpis.healthNotSet)}
+              {note('startDateNotSet', 'Start date not set', d.kpis.startDateNotSet)}
+              {note('otherStatus', 'Other manual status', d.kpis.otherStatus)}
+            </div>
           </div>
 
           <section className={s.card} data-testid="pdt-pipeline-card">
             <div className={s.cardHeadTight}>
-              <h2 className={s.cardTitle}>Development Stage</h2>
+              <h2 className={s.cardTitle}>Development Stage <VisualInfoIcons title="Development Stage" {...vh('productDevelopment.funnel')} size={12} /></h2>
               <span className={s.hint}>Hover a stage for its products · click to open them</span>
             </div>
             <StagePipeline tiles={d.stageSummary.stages} totals={d.stageSummary.totals} selected={selected} onSelect={clickStage} />
@@ -273,7 +305,7 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
                       <button key={p.code} type="button" className={s.launch} onClick={() => setOpen({ code: p.code })}>
                         <b>{p.name}</b>
                         <span>{fmtDay(p.targetLaunch)}</span>
-                        <span className={s.launchHealth}>{p.health ? lookup.label('health', p.health) : 'Health not set'}</span>
+                        <span className={s.launchHealth}>{!p.health || p.health === 'NOT_SET' ? 'Status not set' : lookup.label('status', p.health)}</span>
                       </button>
                     ))}
                   </div>
@@ -314,24 +346,34 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
             </section>
           </div>
 
-          <ChartPanel title="Launches by year" style={PANEL} wrapHeader>
-            <div data-testid="pdt-years">
-              <GroupedBarChart
-                showTitle={false}
-                stacked
-                points={yearPoints}
-                bars={[
-                  { key: 'launched', name: 'Launched', color: 'var(--ps-color-success)' },
-                  { key: 'planned', name: 'Planned (target)', color: 'var(--ps-color-accent)' },
-                ]}
-                onCategoryClick={(label) => setDrill({ kind: 'year', year: Number(label) })}
-                showTotals
-                integerAxis
-                height={Math.max(180, yearPoints.length * 28 + 60)}
-                yAxisWidth={48}
-              />
+          <section className={s.card} data-testid="pdt-heatmap-card" ref={heatRef}>
+            <div className={s.cardHead}>
+              <div>
+                <h2 className={s.cardTitle}>Launch heatmap <VisualInfoIcons title="Launch heatmap" {...vh('productDevelopment.heatmap')} size={12} /></h2>
+                <p className={s.cardSub}>When launches happen and whether planned ones are late. Hover a cell for its products, click to open them.</p>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className={s.toggle} role="group" aria-label="Launches shown">
+                  {(['all', 'launched', 'planned'] as const).map((k) => (
+                    <button key={k} type="button" aria-pressed={heatKind === k} onClick={() => setHeatKind(k)}>{k === 'all' ? 'All' : k === 'launched' ? 'Launched' : 'Planned'}</button>
+                  ))}
+                </span>
+                <span className={s.toggle} role="group" aria-label="Columns">
+                  {(['month', 'quarter'] as const).map((g) => (
+                    <button key={g} type="button" aria-pressed={heatGrain === g} onClick={() => setHeatGrain(g)}>{g === 'month' ? 'Month' : 'Quarter'}</button>
+                  ))}
+                </span>
+                <button type="button" className={s.linkBtn} onClick={() => heatRef.current && void exportElementAsImage(heatRef.current, 'product-development-launch-heatmap')}>Export image</button>
+              </div>
             </div>
-          </ChartPanel>
+            <LaunchHeatmap years={d.heatmap.years} today={d.today} names={names} kind={heatKind} grain={heatGrain} onPick={(sel) => setDrill({ kind: 'heat', sel })} />
+            <div className={s.legendRow}>
+              {heatKind !== 'planned' && <span><i className={s.legendSwatch} style={{ background: 'color-mix(in srgb, var(--ps-color-success) 60%, transparent)' }} />Launched (actual date)</span>}
+              {heatKind !== 'launched' && <span><i className={s.legendSwatch} style={{ background: 'repeating-linear-gradient(45deg, color-mix(in srgb, var(--ps-color-accent) 60%, transparent) 0 4px, transparent 4px 6px)' }} />Planned (target date)</span>}
+              {heatKind !== 'launched' && <span><i className={s.legendSwatch} style={{ background: 'var(--ps-color-alert)', width: 8 }} />Planned, target passed</span>}
+              <span><i className={s.legendSwatch} style={{ border: '2px solid var(--ps-color-text)' }} />This month</span>
+            </div>
+          </section>
         </>
       )}
 
@@ -365,16 +407,18 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
   );
 }
 
-const PANEL: React.CSSProperties = { height: 'auto', padding: 'clamp(8px, calc(5vw - 12px), var(--ps-card-padding, 16px))' };
 
 /** One line under the drill-down title: the card's rule. */
 const KPI_RULE = (days: number): Record<KpiKey, string> => ({
-  total: 'Every product, every stage. Total = In market + Active + Planned.',
+  total: 'Every product, every stage. Total = In market + Active + Planned + Canceled.',
   inMarket: 'Stage = Launched.',
   active: 'Not launched, target launch from today to today + 12 months.',
   planned: 'Not launched: no target date, target more than 12 months away, or target date already passed.',
-  onTrack: 'Not launched, health = On track.',
-  needAttention: 'Not launched, health = At risk or Blocked.',
+  onTrack: 'Not launched, status = On Track (automatic: at or past the stage expected today, target not passed).',
+  needAttention: 'Not launched, status = At Risk or Blocked (or an added status that counts in Need attention).',
+  canceled: 'Status = Canceled (set by hand). Left out of In Progress, Planned and the launches.',
+  startDateNotSet: 'Not launched, not canceled, no start date (its status cannot be calculated).',
+  otherStatus: 'Not launched, with a status added by an admin that does not count in Need attention.',
   upcomingLaunches: `Not launched, target launch from today to today + ${days} days (the launch roadmap).`,
-  healthNotSet: 'Not launched, health left blank.',
+  healthNotSet: 'Not launched, not canceled: no start date or no target launch, so no automatic status.',
 });

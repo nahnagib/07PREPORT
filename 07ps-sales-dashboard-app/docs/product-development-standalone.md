@@ -123,3 +123,26 @@ empty state.
    two can be granted separately (+ migration 0081). *Recommended: reuse* — one Product Development data-entry role.
 2. The gate module's Overview moves from `/product/product-development-plan` to `/gates`; old bookmarks to the landing
    page now open the new dashboard. OK?
+
+## 9. Status, Start date and admin lists (2026-12-01, migration 0084)
+
+- **Status** (was Health), per product, computed on every read (`services/pdt/rules.ts autoStatus`):
+  N = active stages (admin list); slice = (target launch − start date) ÷ N; expected stage today =
+  min(N, ⌊(today − start) ÷ slice⌋ + 1). On Track when the current stage ≥ expected and the target has not passed; At Risk
+  otherwise. Launched stage: no status ("—"). No start date or target: "Not set".
+- **Manual status**: Admin or entry Edit (Data editor) sets any status (`PUT /tracker/products/:code/status`
+  `{ status, reason }`), stored in `status_override_*` apart from the automatic one; `DELETE` = Reset to automatic. Shown
+  with a pin (who / when / why). Blocked and Canceled are manual only; an open Blocker no longer forces Blocked.
+- **Cards**: row 2 = On Track · Need attention (At Risk + Blocked + added statuses flagged Need attention) · Canceled ·
+  Launches in next N days; notes "Status not set" and "Start date not set". On Track + Need attention + Launched +
+  Canceled + Not set (+ other manual statuses) = Total. Canceled products stay in Total only.
+- **Launch heatmap** (replaces Launches by year): years × months (or quarters), launched by actual date, planned by target
+  date (canceled left out), All / Launched / Planned, overdue corner, current month outlined, totals, click = product list.
+- **Admin lists** (Admin › Product Development Settings): stages (add before Launched, rename, reorder, deactivate with
+  "move products to"), statuses (add manual ones, colour, Need attention flag; the four built-in ones stay), families,
+  brands. Priority stays fixed. Project type is no longer shown or edited (column kept, ignored on import).
+- **Help**: "How to use this page" `?` and an `i` on each card, the funnel, the heatmap, the Status filter and field
+  (`lib/visualHelp.ts`, ids `productDevelopment.*`).
+- The Gate overview (`/gates`, GET `/product-development/overview`, its KPI functions) is removed; the gate module opens
+  on its Product Tree. The gate module's KPI targets (Admin) are still stored but no screen reads them any more.
+

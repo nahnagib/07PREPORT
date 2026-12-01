@@ -27,8 +27,8 @@ type DrillRow = Record<string, unknown> & {
 
 const DAY = 86_400_000;
 /** Days from today to the target launch; none for a launched product or one without a target. */
-export function daysToLaunch(p: Pick<Product, 'stage' | 'targetLaunch'>, today: string): number | null {
-  if (p.stage === 'LAUNCHED' || !p.targetLaunch) return null;
+export function daysToLaunch(p: Pick<Product, 'stage' | 'launched' | 'targetLaunch'>, today: string): number | null {
+  if (p.launched || !p.targetLaunch) return null;
   return Math.round((Date.parse(`${p.targetLaunch}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY);
 }
 
@@ -64,7 +64,7 @@ export function DrillModal({ title, subtitle, products, lookup, today, fileName,
     family: p.family ?? '',
     subfamily: p.subfamily ?? '',
     stage: lookup.label('stage', p.stage),
-    health: p.health ? lookup.label('health', p.health) : 'Not set',
+    health: p.health === 'LAUNCHED' ? '—' : !p.health || p.health === 'NOT_SET' ? 'Not set' : `${lookup.label('status', p.health)}${p.statusOverride ? ' (set by hand)' : ''}`,
     priority: p.priority ? lookup.label('priority', p.priority) : '',
     owner: p.ownerName ?? '',
     readiness: p.readinessPct,
@@ -82,7 +82,8 @@ export function DrillModal({ title, subtitle, products, lookup, today, fileName,
     { key: 'family', header: 'Family', width: 170 },
     { key: 'subfamily', header: 'Subfamily', width: 150 },
     { key: 'stage', header: 'Stage', width: 110 },
-    { key: 'health', header: 'Health', width: 120, render: (r) => <HealthChip code={r.product.health} lookup={lookup} /> },
+    { key: 'health', header: 'Status', width: 120, render: (r) => <HealthChip code={r.product.health} lookup={lookup} product={r.product} /> },
+    { key: 'startDate', header: 'Start date', width: 110, render: (r) => fmtDay(r.product.startDate) || '—' },
     { key: 'priority', header: 'Priority', width: 80 },
     { key: 'owner', header: 'Owner', width: 130 },
     { key: 'readiness', header: 'Readiness %', align: 'right', width: 100, rawValue: (r) => r.readiness ?? '', render: (r) => (r.readiness === null ? '—' : `${r.readiness}%`), sortValue: (r) => r.readiness ?? -1 },

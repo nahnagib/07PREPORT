@@ -6,7 +6,7 @@ import { ValidationError } from '../lib/errors';
 import { allows, getRequestPermissions } from '../services/permissionService';
 import type { PermissionAction } from '../config/permissionRegistry';
 import { PdpError } from '../services/pdp/errors';
-import { BLOCKER_KINDS, BLOCKER_STATUSES, HEALTHS, NOT_SET, PRIORITIES, STAGES, isValidIsoDate, type Filters } from '../services/pdt/rules';
+import { BLOCKER_KINDS, BLOCKER_STATUSES, NOT_SET, PRIORITIES, isValidIsoDate, type Filters } from '../services/pdt/rules';
 import * as svc from '../services/pdt/trackerService';
 import { exportDashboard, exportFollowup } from '../services/pdt/exportService';
 import { confirmImport, exportWorkbook, importHistory, previewImport } from '../services/pdt/importService';
@@ -29,13 +29,13 @@ import { confirmImport, exportWorkbook, importHistory, previewImport } from '../
  *   PATCH  /products/:code                  edit (not the stage)
  *   DELETE /products/:code                  soft delete
  *   POST   /products/:code/stage            { toStage, comment, actualLaunch? }
- *   POST   /products/:code/updates          status update (copies health / readiness onto the product)
+ *   POST   /products/:code/updates          status update (copies readiness onto the product; the status is automatic or manual)
  *   PATCH  /updates/:id   DELETE /updates/:id   (PATCH { nextStepDone } marks the next step done)
  *   GET    /blockers?<filters>&status=&kind=  POST /blockers   PATCH /blockers/:id   POST /blockers/:id/resolve   DELETE /blockers/:id
  *   GET    /followup?<filters>   GET /followup/export?<filters>
  *   POST   /import/preview   POST /import/confirm (file + sha256)   GET /import/history   GET /import/export
  *   GET/POST /admin/dropdowns   PATCH/DELETE /admin/dropdowns/:id   PUT /admin/settings
- * Filters: familyIds, subfamilies, brands, stages, health, owners, priorities (comma lists; NONE = not set), launchFrom, launchTo,
+ * Filters: familyIds, subfamilies, brands, stages, statuses (old: health), owners, priorities (comma lists; NONE = not set), launchFrom, launchTo,
  * search.
  */
 export const productDevelopmentTrackerRouter = Router();
@@ -105,11 +105,13 @@ export function parseFilters(q: Request['query']): Filters {
     familyIds: list(q.familyIds).map(Number).filter((n) => Number.isInteger(n) && n > 0),
     subfamilies: list(q.subfamilies),
     brands: list(q.brands),
-    stages: pick(q.stages, STAGES),
+    // stage and status codes come from the admin lists (2026-12-01): any code, an unknown one simply matches nothing
+    stages: list(q.stages).filter((s) => /^[A-Z0-9_]{1,30}$/.test(s)),
     owners: list(q.owners),
     // NONE = "not set" (blank in the Excel file)
     priorities: pick(q.priorities, [...PRIORITIES, NOT_SET]),
-    health: pick(q.health, [...HEALTHS, NOT_SET]),
+    // ?statuses= (2026-12-01); ?health= still read for old links
+    health: [...list(q.statuses), ...list(q.health)].filter((s) => s === NOT_SET || /^[A-Z0-9_]{1,30}$/.test(s)),
     launchFrom: date(q.launchFrom),
     launchTo: date(q.launchTo),
     search: typeof q.search === 'string' && q.search.trim() ? q.search.trim().slice(0, 100) : undefined,
@@ -155,6 +157,9 @@ r.delete('/products/:code', requirePermission(ENTRY, 'delete'), h(async (req) =>
   return { success: true };
 }));
 r.post('/products/:code/stage', requirePermission(ENTRY, 'edit'), h((req) => svc.changeStage(codeParam(req), req.body ?? {}, uid(req))));
+// Manual status (2026-12-01): Admin or Data editor (entry Edit). PUT { status, reason } forces it, DELETE = Reset to automatic.
+r.put('/products/:code/status', requirePermission(ENTRY, 'edit'), h((req) => svc.setStatusOverride(codeParam(req), req.body ?? {}, uid(req))));
+r.delete('/products/:code/status', requirePermission(ENTRY, 'edit'), h((req) => svc.setStatusOverride(codeParam(req), { status: null }, uid(req))));
 
 r.post('/products/:code/updates', requirePermission(ENTRY, 'create'), h(async (req, res) => {
   res.status(201);

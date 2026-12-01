@@ -14,7 +14,6 @@ import { BASE, ENTRY, PLAN, type Row } from '../../lib/pdp/api';
 import { usePdp } from '../../lib/pdp/hooks';
 import { copy as t } from '../../lib/pdp/text';
 import { Loaded } from './ui';
-import { Overview } from './Overview';
 import { Tree } from './Tree';
 import { Roadmap } from './Roadmap';
 import { NewProject, Projects } from './Projects';
@@ -27,7 +26,7 @@ import { TrackerDashboard } from '../pdt/Dashboard';
 import { TrackerEntry } from '../pdt/Entry';
 import { TRACKER, type Options as TrackerOptions } from '../../lib/pdt/api';
 
-export type PdpSection = 'dashboard' | 'entry' | 'overview' | 'tree' | 'roadmap' | 'projects' | 'new-project' | 'project' | 'launches' | 'feedback' | 'policy' | 'admin';
+export type PdpSection = 'dashboard' | 'entry' | 'tree' | 'roadmap' | 'projects' | 'new-project' | 'project' | 'launches' | 'feedback' | 'policy' | 'admin';
 
 /** The dashboard and its data entry (components/pdt) read the tracker API, not the gate module's /options. */
 const TRACKER_SECTIONS: readonly PdpSection[] = ['dashboard', 'entry'];
@@ -43,7 +42,6 @@ export interface SectionProps {
 const TAB_OF: Record<PdpSection, keyof typeof t.tabs> = {
   dashboard: 'dashboard',
   entry: 'entry',
-  overview: 'overview',
   tree: 'tree',
   roadmap: 'roadmap',
   projects: 'projects',
@@ -57,7 +55,6 @@ const TAB_OF: Record<PdpSection, keyof typeof t.tabs> = {
 const HREF: Record<keyof typeof t.tabs, string> = {
   dashboard: BASE,
   entry: `${BASE}/entry`,
-  overview: `${BASE}/gates`,
   tree: `${BASE}/tree`,
   roadmap: `${BASE}/roadmap`,
   projects: `${BASE}/projects`,
@@ -69,8 +66,6 @@ const HREF: Record<keyof typeof t.tabs, string> = {
 
 function renderSection(section: PdpSection, props: SectionProps, code?: string) {
   switch (section) {
-    case 'tree':
-      return <Tree {...props} />;
     case 'roadmap':
       return <Roadmap {...props} />;
     case 'projects':
@@ -88,18 +83,19 @@ function renderSection(section: PdpSection, props: SectionProps, code?: string) 
     case 'admin':
       return <Admin {...props} />;
     default:
-      return <Overview {...props} />;
+      // the Gate overview was removed on 2026-12-01: the gate module opens on its Product Tree
+      return <Tree {...props} />;
   }
 }
 
 /** The TIKA gate module's screens: Admin only since the 2026-11-18 redesign (reached from Admin › Product Development Settings). */
-const GATE_TABS: readonly (keyof typeof t.tabs)[] = ['overview', 'tree', 'roadmap', 'projects', 'launches', 'feedback', 'policy', 'admin'];
+const GATE_TABS: readonly (keyof typeof t.tabs)[] = ['tree', 'roadmap', 'projects', 'launches', 'feedback', 'policy', 'admin'];
 
 /**
  * Product → Product Development Plan. Same chrome as the other Product pages (AppHeader, the app's top tab strip,
  * RefreshFooter, BottomNavBar).
  *   dashboard / entry   the pipeline dashboard and its data entry (components/pdt): tabs Dashboard · Data entry & follow-up.
- *   every other section the TIKA gate module (/gates, /tree, /projects, ...): Admin role only, with its own tab strip.
+ *   every other section the TIKA gate module (/tree, /projects, ...): Admin role only, with its own tab strip.
  */
 export default function PdpPage({ section = 'dashboard', code }: { section?: PdpSection; code?: string }) {
   const { user, token, logout, canView, isAdmin, error: authError, retryAuth } = useAuth();

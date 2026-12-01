@@ -70,7 +70,7 @@ vi.mock('../../services/pdp/configService', () => ({
   createDropdown: rec('createDropdown'),
 }));
 vi.mock('../../services/pdp/treeService', () => ({ getTree: rec('getTree', []), createProduct: rec('createProduct', { product_id: 1 }), searchOdooProducts: rec('searchOdooProducts', []) }));
-vi.mock('../../services/pdp/monitorService', () => ({ getOverview: rec('getOverview', { kpis: [] }), listLaunches: rec('listLaunches') }));
+vi.mock('../../services/pdp/monitorService', () => ({ listLaunches: rec('listLaunches') }));
 vi.mock('../../services/pdp/exportService', () => ({ exportTree: async () => Buffer.from('xlsx'), exportProjects: async () => Buffer.from('xlsx'), exportFeedback: async () => Buffer.from('xlsx') }));
 vi.mock('../../services/pdp/attachmentService', () => ({ MAX_ATTACHMENT_BYTES: 10 * 1024 * 1024 }));
 vi.mock('../../services/pdp/importService', () => ({ IMPORT_FILES: {}, importFolder: () => null, readImportFolder: async () => ({}), runImport: rec('runImport', { mode: 'dry-run' }) }));
@@ -111,10 +111,10 @@ afterAll(() => server.close());
 beforeEach(() => { calls.length = 0; });
 
 describe('product_development_plan (read-only views)', () => {
-  it('View opens the overview and lists; no View = 403', async () => {
-    expect((await call('GET', '/overview', 'viewer')).status).toBe(200);
+  it('View opens the lists; no View = 403 (the Gate overview was removed on 2026-12-01)', async () => {
     expect((await call('GET', '/projects', 'viewer')).status).toBe(200);
-    expect((await call('GET', '/overview', 'nobody')).status).toBe(403);
+    expect((await call('GET', '/overview', 'viewer')).status).toBe(404);
+    expect((await call('GET', '/projects', 'nobody')).status).toBe(403);
   });
   it('Export is a separate action', async () => {
     expect((await call('GET', '/tree/export', 'viewer')).status).toBe(403);
@@ -179,12 +179,12 @@ describe('TIKA only', () => {
     const r = await call('POST', '/projects', 'entry', { title: 'x', companyKey: 1 });
     expect(r).toMatchObject({ status: 400, body: { code: 'company.notAllowed', field: 'companyKey' } });
     expect(calls.some((c) => c.fn === 'createProject')).toBe(false);
-    expect((await call('GET', '/overview?companyKey=1', 'viewer')).body.code).toBe('company.notAllowed');
+    expect((await call('GET', '/launches?companyKey=1', 'viewer')).body.code).toBe('company.notAllowed');
     expect((await call('POST', '/products', 'admin', { company_key: 1 })).status).toBe(400);
   });
   it('every service call gets TIKA\'s key (3)', async () => {
-    await call('GET', '/overview', 'viewer');
-    expect(calls.find((c) => c.fn === 'getOverview')?.args[0]).toBe(3);
+    await call('GET', '/launches', 'viewer');
+    expect(calls.find((c) => c.fn === 'listLaunches')?.args[0]).toBe(3);
     expect((await call('POST', '/projects', 'entry', { title: 'x', companyKey: 3 })).status).toBe(201);
   });
 });

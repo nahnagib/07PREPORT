@@ -8,13 +8,16 @@ import { BASE } from '../../lib/pdp/api';
 import { TRACKER, trackerCall, type DropdownValue, type Settings } from '../../lib/pdt/api';
 import s from './Pdt.module.css';
 
+/** The admin lists (2026-12-01): stages, statuses, families and brands can be added; priority is fixed. */
 const LISTS: [DropdownValue['list_key'], string, string][] = [
+  ['stage', 'Stages', 'Ordered; the Launched stage stays last. The number of active stages is N of the automatic status (each stage gets an equal share of the time from start date to target launch). A new stage goes before Launched. Deactivating a stage in use asks where to move its products.'],
+  ['status', 'Statuses', 'On Track and At Risk come from the automatic rule; Blocked, Canceled and any status you add are set by hand (Admin / Data editor). The four built-in statuses cannot be deleted. "Need attention" = counted in the Need attention card.'],
   ['family', 'Product families', 'Add, rename, describe, deactivate. A family used by a product cannot be deleted. The Excel import also adds the families of its Lists sheet.'],
-  ['stage', 'Stages', 'Fixed list (the rules and the Excel file use it): rename, recolour, reorder.'],
-  ['health', 'Health', 'Fixed list: rename and recolour.'],
+  ['brand', 'Brands', 'The Brand drop-down of the product form and the Excel import check. Renaming a brand renames it on its products. A brand in use cannot be deleted.'],
   ['priority', 'Priorities', 'Fixed list: rename and recolour.'],
-  ['project_type', 'Project types', 'Fixed list: rename.'],
 ];
+const ADDABLE: readonly DropdownValue['list_key'][] = ['stage', 'status', 'family', 'brand'];
+const NOUN: Partial<Record<DropdownValue['list_key'], string>> = { stage: 'stage', status: 'status', family: 'family', brand: 'brand' };
 
 const SETTING_FIELDS: [keyof Settings, string, string][] = [
   ['staleDays', 'Stale after (days without an update)', '"No update" marker on the pipeline and the follow-up board.'],
@@ -61,7 +64,7 @@ export function TrackerSettings() {
         <p className={s.cardSub}>The lists and follow-up rules behind the Product Development Plan dashboard and its data entry.</p>
         <p className={s.cardSub}>
           R&amp;D gate screens (TIKA gate module, Admin only):{' '}
-          <Link className={s.linkBtn} href={`${BASE}/gates`}>Open the gate overview →</Link>
+          <Link className={s.linkBtn} href={`${BASE}/tree`}>Open the product tree →</Link>
         </p>
       </div>
       {error && <div className={s.error} role="alert">{error}</div>}
@@ -75,15 +78,20 @@ export function TrackerSettings() {
           <p className={s.cardSub} style={{ marginBottom: 12 }}>{help}</p>
           <div className={s.tableWrap} style={{ margin: 0 }}>
             <table className={s.table}>
-              <thead><tr><th>Label</th>{key === 'family' && <th>Description</th>}<th>Colour</th><th>Order</th>{key === 'family' && <th>Active</th>}<th>Used by</th><th /></tr></thead>
+              <thead><tr><th>Label</th>{key === 'family' && <th>Description</th>}<th>Colour</th><th>Order</th>{key === 'status' && <th>Need attention</th>}{key !== 'priority' && <th>Active</th>}<th>Used by</th><th /></tr></thead>
               <tbody>
                 {rows.filter((r) => r.list_key === key).sort((a, b) => a.sort_order - b.sort_order).map((r) => (
-                  <ValueRow key={r.value_id} row={r} onSave={(patch) => act(() => trackerCall(`/admin/dropdowns/${r.value_id}`, token, 'PATCH', patch))} onDelete={key === 'family' ? () => act(() => trackerCall(`/admin/dropdowns/${r.value_id}`, token, 'DELETE'), 'Deleted.') : undefined} />
+                  <ValueRow key={r.value_id} row={r} stages={rows.filter((x) => x.list_key === 'stage' && x.is_active && x.value_id !== r.value_id)}
+                    onSave={(patch) => act(() => trackerCall(`/admin/dropdowns/${r.value_id}`, token, 'PATCH', patch))}
+                    onDelete={ADDABLE.includes(key) && !r.is_builtin ? () => act(() => trackerCall(`/admin/dropdowns/${r.value_id}`, token, 'DELETE'), 'Deleted.') : undefined} />
                 ))}
               </tbody>
             </table>
           </div>
-          {key === 'family' && <NewCategory onAdd={(label, color) => act(() => trackerCall('/admin/dropdowns', token, 'POST', { listKey: 'family', label, color }), 'Family added.')} />}
+          {ADDABLE.includes(key) && (
+            <NewCategory noun={NOUN[key] ?? 'value'} withNeedAttention={key === 'status'}
+              onAdd={(label, color, countsNeedAttention) => act(() => trackerCall('/admin/dropdowns', token, 'POST', { listKey: key, label, color, countsNeedAttention }), `${title.replace(/s$/, '')} added.`)} />
+          )}
         </Card>
       ))}
     </div>
@@ -110,7 +118,16 @@ function SettingsCard({ settings, onSave }: { settings: Settings; onSave: (v: Se
   );
 }
 
-function ValueRow({ row, onSave, onDelete }: { row: DropdownValue; onSave: (p: Record<string, unknown>) => Promise<boolean>; onDelete?: () => Promise<boolean> }) {
+function ValueRow({ row, stages, onSave, onDelete }: { row: DropdownValue; stages: DropdownValue[]; onSave: (p: Record<string, unknown>) => Promise<boolean>; onDelete?: () => Promise<boolean> }) {
+  // deactivating a stage in use: where do its products go?
+  const [moving, setMoving] = useState(false);
+  const [moveTo, setMoveTo] = useState('');
+  const ruleStatus = row.list_key === 'status' && ['ON_TRACK', 'AT_RISK'].includes(row.code ?? '');
+  const locked = ruleStatus || (row.list_key === 'stage' && Boolean(row.is_launch_stage));
+  const toggleActive = (on: boolean) => {
+    if (!on && row.list_key === 'stage' && (row.usage_count ?? 0) > 0) { setMoving(true); return; }
+    void onSave({ isActive: on });
+  };
   const [label, setLabel] = useState(row.label);
   const [color, setColor] = useState(row.color);
   const [order, setOrder] = useState(String(row.sort_order));
@@ -125,8 +142,24 @@ function ValueRow({ row, onSave, onDelete }: { row: DropdownValue; onSave: (p: R
       )}
       <td><input className={s.swatchInput} aria-label="Colour" type="color" value={color} onChange={(e) => setColor(e.target.value)} /></td>
       <td style={{ width: 90 }}><input className={s.input} aria-label="Order" type="number" value={order} onChange={(e) => setOrder(e.target.value)} /></td>
-      {!row.code && (
-        <td><input type="checkbox" aria-label="Active" checked={Boolean(row.is_active)} onChange={(e) => void onSave({ isActive: e.target.checked })} /></td>
+      {row.list_key === 'status' && (
+        <td><input type="checkbox" aria-label="Counts in Need attention" checked={Boolean(row.counts_need_attention)} disabled={ruleStatus} onChange={(e) => void onSave({ countsNeedAttention: e.target.checked })} /></td>
+      )}
+      {row.list_key !== 'priority' && (
+        <td>
+          <input type="checkbox" aria-label="Active" checked={Boolean(row.is_active)} disabled={locked} onChange={(e) => toggleActive(e.target.checked)} />
+          {row.is_launch_stage ? <span className={s.muted}> Launched stage</span> : null}
+          {moving && (
+            <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', marginInlineStart: 6 }} data-testid="pdt-stage-move">
+              <select className={s.select} aria-label={`Move the products of ${row.label} to`} value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
+                <option value="">Move {row.usage_count} product(s) to…</option>
+                {stages.map((x) => <option key={x.value_id} value={x.value_id}>{x.label}</option>)}
+              </select>
+              <Button variant="secondary" disabled={!moveTo} onClick={async () => { if (await onSave({ isActive: false, moveTo: Number(moveTo) })) setMoving(false); }}>Deactivate</Button>
+              <Button variant="ghost" onClick={() => setMoving(false)}>Cancel</Button>
+            </span>
+          )}
+        </td>
       )}
       <td className={s.muted}>{row.usage_count ?? 0} product{row.usage_count === 1 ? '' : 's'}</td>
       <td style={{ whiteSpace: 'nowrap', textAlign: 'end' }}>
@@ -137,13 +170,15 @@ function ValueRow({ row, onSave, onDelete }: { row: DropdownValue; onSave: (p: R
   );
 }
 
-function NewCategory({ onAdd }: { onAdd: (label: string, color: string) => Promise<boolean> }) {
+function NewCategory({ noun, withNeedAttention, onAdd }: { noun: string; withNeedAttention?: boolean; onAdd: (label: string, color: string, countsNeedAttention: boolean) => Promise<boolean> }) {
   const [label, setLabel] = useState('');
   const [color, setColor] = useState('#8a94a6');
+  const [need, setNeed] = useState(false);
   return (
-    <form style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }} onSubmit={async (e) => { e.preventDefault(); if (await onAdd(label, color)) setLabel(''); }}>
-      <input className={s.input} style={{ maxWidth: 260 }} aria-label="New family" placeholder="New family" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={100} />
+    <form style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }} onSubmit={async (e) => { e.preventDefault(); if (await onAdd(label, color, need)) setLabel(''); }}>
+      <input className={s.input} style={{ maxWidth: 260 }} aria-label={`New ${noun}`} placeholder={`New ${noun}`} value={label} onChange={(e) => setLabel(e.target.value)} maxLength={100} />
       <input className={s.swatchInput} aria-label="Colour" type="color" value={color} onChange={(e) => setColor(e.target.value)} />
+      {withNeedAttention && <label className={s.muted}><input type="checkbox" checked={need} onChange={(e) => setNeed(e.target.checked)} /> Counts in Need attention</label>}
       <Button type="submit" disabled={!label.trim()}>Add</Button>
     </form>
   );

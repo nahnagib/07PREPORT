@@ -5,21 +5,18 @@ import { writeAuditLog } from '../auditLogService';
 import { exec, inTransaction, isoDate, isoDateTime, one, rows, type Db } from '../pdp/db';
 import {
   BLOCKER_STATUSES,
-  HEALTHS,
   PRIORITIES,
-  PROJECT_TYPES,
-  STAGES,
   UNASSIGNED_BRAND,
   businessToday,
   daysBetween,
   normaliseReadiness,
   productFlag,
+  FLAG_LABEL,
   productProblems,
   type BlockerKind,
   type BlockerStatus,
   type HealthCode,
   type PriorityCode,
-  type ProjectTypeCode,
   type StageCode,
 } from './rules';
 import { ENTITY, codeId, fail, getSettings, loadBlockers, loadProducts, listDropdowns, syncBlockerHealth, syncLatestUpdate } from './trackerService';
@@ -41,8 +38,15 @@ import { ENTITY, codeId, fail, getSettings, loadBlockers, loadProducts, listDrop
 
 export const SHEETS = { products: 'Products', updates: 'Status updates', blockers: 'Blockers & decisions', lists: 'Lists' } as const;
 
-const PRODUCT_COLUMNS = ['Code', 'Product name', 'Family', 'Subfamily', 'Description', 'Pipeline stage', 'Health', 'Priority', 'Owner', 'Readiness %', 'Target launch date', 'Actual launch date', 'Project type', 'Next step', 'Next step due', 'Comment', 'Last updated', 'Updated by'] as const;
-const UPDATE_COLUMNS = ['Update date', 'Product code', 'Health', 'Readiness %', 'Progress summary', 'Next step', 'Next step due', 'Updated by'] as const;
+const PRODUCT_COLUMNS = ['Code', 'Product name', 'Family', 'Subfamily', 'Description', 'Pipeline stage', 'Priority', 'Owner', 'Readiness %', 'Target launch date', 'Actual launch date', 'Next step', 'Next step due', 'Comment', 'Last updated', 'Updated by'] as const;
+const UPDATE_COLUMNS = ['Update date', 'Product code', 'Readiness %', 'Progress summary', 'Next step', 'Next step due', 'Updated by'] as const;
+/** Optional columns (2026-12-01), read by name: "Status" (older files: "Health"), "Start date". "Project type" is
+ * still accepted in old files and ignored. */
+const COL_STATUS = 'Status';
+const COL_STATUS_OLD = 'Health';
+const COL_START = 'Start date';
+/** The template's Products columns: the required ones with Status and Start date where Health / Project type were. */
+const TEMPLATE_PRODUCT_COLUMNS = ['Code', 'Product name', 'Family', 'Subfamily', 'Description', 'Pipeline stage', COL_STATUS, 'Priority', 'Owner', 'Readiness %', COL_START, 'Target launch date', 'Actual launch date', 'Next step', 'Next step due', 'Comment', 'Last updated', 'Updated by'] as const;
 const BLOCKER_COLUMNS = ['ID', 'Product code', 'Type', 'Title', 'Required action / decision', 'Owner', 'Raised on', 'Due date', 'Status', 'Resolution note', 'Resolved date'] as const;
 /** Optional Products column (added after Flag, 2026-11-24); read by name, never by position. */
 const PRODUCT_BRAND = 'Brand';
@@ -57,10 +61,26 @@ export interface ImportError {
   message: string;
 }
 
-const STAGE_LABEL: Record<StageCode, string> = { IDEA: 'Idea', RESEARCH: 'Research', DEVELOPMENT: 'Development', TESTING: 'Testing', LAUNCH_READY: 'Launch ready', LAUNCHED: 'Launched' };
-const HEALTH_LABEL: Record<HealthCode, string> = { ON_TRACK: 'On track', AT_RISK: 'At risk', BLOCKED: 'Blocked' };
+/** Stage labels of the file: the live stage list (setImportLists, read from the database before each parse) plus the old
+ * names ("Launch ready" is now "Pre launch activities"). */
+const BUILTIN_STAGE_LABEL: Record<StageCode, string> = { IDEA: 'Idea', RESEARCH: 'Research', DEVELOPMENT: 'Development', TESTING: 'Testing', LAUNCH_READY: 'Pre launch activities', LAUNCHED: 'Launched' };
+const STAGE_ALIASES: Record<string, StageCode> = { 'launch ready': 'LAUNCH_READY' };
+let STAGE_LABEL: Record<StageCode, string> = { ...BUILTIN_STAGE_LABEL };
+/** Status labels (the Status list; old Health values "On track" / "At risk" match case-insensitively). */
+let HEALTH_LABEL: Record<HealthCode, string> = { ON_TRACK: 'On Track', AT_RISK: 'At Risk', BLOCKED: 'Blocked', CANCELED: 'Canceled' };
+const STATUS_ALIASES: Record<string, HealthCode> = { 'need attention': 'AT_RISK', cancelled: 'CANCELED' };
+/** Statuses the file can set by hand (an automatic one, On Track / At Risk, is never stored: the rule computes it). */
+const AUTO_FROM_FILE = new Set(['ON_TRACK', 'AT_RISK']);
+
+/** Loads the live stage and status labels (stages / statuses added by an admin import too). */
+export async function setImportLists(db: Db = pool): Promise<void> {
+  const r = await rows<{ list_key: string; code: string; label: string }>(db, "SELECT list_key, code, label FROM pdt_dropdown_value WHERE list_key IN ('stage', 'status') AND code IS NOT NULL ORDER BY sort_order");
+  const stages = r.filter((x) => x.list_key === 'stage');
+  const statuses = r.filter((x) => x.list_key === 'status');
+  if (stages.length) STAGE_LABEL = Object.fromEntries(stages.map((x) => [x.code, x.label]));
+  if (statuses.length) HEALTH_LABEL = Object.fromEntries(statuses.map((x) => [x.code, x.label]));
+}
 const PRIORITY_LABEL: Record<PriorityCode, string> = { HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low' };
-const PROJECT_LABEL: Record<ProjectTypeCode, string> = { PLANNED: 'Planned', UNPLANNED: 'Unplanned', INNOVATION: 'Innovation', REFORMULATION: 'Reformulation' };
 const KIND_LABEL: Record<BlockerKind, string> = { BLOCKER: 'Blocker', DECISION: 'Decision needed' };
 const STATUS_LABEL: Record<BlockerStatus, string> = { OPEN: 'Open', IN_PROGRESS: 'In progress', RESOLVED: 'Resolved', CANCELLED: 'Cancelled' };
 
@@ -113,10 +133,11 @@ function dateOf(v: Cell): string | null | undefined {
 }
 
 /** Label (any case) or code of a fixed list -> code; undefined when not in the list, null when blank. */
-function listValue<T extends string>(v: Cell, labels: Record<T, string>): T | null | undefined {
+function listValue<T extends string>(v: Cell, labels: Record<T, string>, aliases: Record<string, T> = {}): T | null | undefined {
   const s = str(v);
   if (s === null) return null;
   const k = s.toLowerCase().replace(/\s+/g, ' ');
+  if (aliases[k]) return aliases[k];
   for (const [code, label] of Object.entries(labels) as [T, string][]) {
     if (label.toLowerCase() === k || code.toLowerCase() === k.replace(/ /g, '_')) return code;
   }
@@ -136,13 +157,16 @@ export interface ProductRow {
   brand: string;
   description: string | null;
   stage: StageCode;
+  /** A manual status from the file's Status (or old Health) column: Blocked / Canceled / an added one. On Track and At
+   * Risk are automatic, so they never set anything (null). */
   health: HealthCode | null;
   priority: PriorityCode | null;
   owner: string | null;
   readinessPct: number | null;
+  /** undefined = the file has no Start date column (the product keeps its date). */
+  startDate?: string | null;
   targetLaunch: string | null;
   actualLaunch: string | null;
-  projectType: ProjectTypeCode | null;
   nextStep: string | null;
   nextStepDue: string | null;
   comment: string | null;
@@ -273,6 +297,9 @@ export async function parseWorkbook(buffer: Buffer): Promise<Parsed> {
     if (h) {
       const c = (r: ExcelJS.Row, name: (typeof PRODUCT_COLUMNS)[number]) => r.getCell(h.get(name.toLowerCase())!).value;
       const brandCol = h.get(PRODUCT_BRAND.toLowerCase());
+      const statusCol = h.get(COL_STATUS.toLowerCase()) ?? h.get(COL_STATUS_OLD.toLowerCase());
+      const statusName = h.has(COL_STATUS.toLowerCase()) ? COL_STATUS : COL_STATUS_OLD;
+      const startCol = h.get(COL_START.toLowerCase());
       const S = SHEETS.products;
       for (const { r, i } of dataRows(products, (x) => str(c(x, 'Code')) !== null || str(c(x, 'Product name')) !== null)) {
         const before = errors.length;
@@ -282,14 +309,15 @@ export async function parseWorkbook(buffer: Buffer): Promise<Parsed> {
         else if (code.length > 20) err(S, i, 'Code', 'product.codeTooLong', 'The code can be at most 20 characters.');
         if (!name) err(S, i, 'Product name', 'product.nameRequired', 'Enter the product name.');
         else if (name.length > 150) err(S, i, 'Product name', 'product.nameTooLong', 'The name can be at most 150 characters.');
-        const stage = listValue(c(r, 'Pipeline stage'), STAGE_LABEL);
+        const stage = listValue(c(r, 'Pipeline stage'), STAGE_LABEL, STAGE_ALIASES);
         if (!stage) err(S, i, 'Pipeline stage', stage === null ? 'product.stageRequired' : 'product.stageInvalid', stage === null ? 'Pick the pipeline stage.' : `"${str(c(r, 'Pipeline stage'))}" is not a stage (${Object.values(STAGE_LABEL).join(', ')}).`);
-        const health = listValue(c(r, 'Health'), HEALTH_LABEL);
-        if (health === undefined) err(S, i, 'Health', 'product.healthInvalid', `"${str(c(r, 'Health'))}" is not a health value (${Object.values(HEALTH_LABEL).join(', ')}).`);
+        const statusCell = statusCol ? r.getCell(statusCol).value : null;
+        const health = listValue(statusCell, HEALTH_LABEL, STATUS_ALIASES);
+        if (health === undefined) err(S, i, statusName, 'product.statusInvalid', `"${str(statusCell)}" is not a status (${Object.values(HEALTH_LABEL).join(', ')}).`);
         const priority = listValue(c(r, 'Priority'), PRIORITY_LABEL);
         if (priority === undefined) err(S, i, 'Priority', 'product.priorityInvalid', `"${str(c(r, 'Priority'))}" is not a priority (High, Medium, Low).`);
-        const projectType = listValue(c(r, 'Project type'), PROJECT_LABEL);
-        if (projectType === undefined) err(S, i, 'Project type', 'product.projectTypeInvalid', `"${str(c(r, 'Project type'))}" is not a project type (${Object.values(PROJECT_LABEL).join(', ')}).`);
+        const start = startCol ? dateOf(r.getCell(startCol).value) : null;
+        if (start === undefined) err(S, i, COL_START, 'date.invalid', `"${str(r.getCell(startCol!).value)}" is not a date (type dd/mm/yyyy).`);
         const readiness = normaliseReadiness(plain(c(r, 'Readiness %')));
         if (readiness !== null && Number.isNaN(readiness)) err(S, i, 'Readiness %', 'product.readinessInvalid', 'Readiness must be a percentage (e.g. 45%).');
         const dates: Record<string, string | null> = {};
@@ -307,16 +335,18 @@ export async function parseWorkbook(buffer: Buffer): Promise<Parsed> {
         if (brand && brand.length > 100) err(S, i, PRODUCT_BRAND, 'text.tooLong', 'At most 100 characters.');
         const row: ProductRow = {
           row: i, code, name, family: str(c(r, 'Family')), subfamily: longText('Subfamily', 100), brand: brand ?? UNASSIGNED_BRAND, description: longText('Description', 5000),
-          stage: stage ?? 'IDEA', health: health ?? null, priority: priority ?? null, owner: longText('Owner', 150),
+          stage: stage ?? Object.keys(STAGE_LABEL)[0], health: health && !AUTO_FROM_FILE.has(health) ? health : null, priority: priority ?? null, owner: longText('Owner', 150),
           readinessPct: readiness !== null && Number.isNaN(readiness) ? null : readiness,
-          targetLaunch: dates['Target launch date'], actualLaunch: dates['Actual launch date'], projectType: projectType ?? null,
+          ...(startCol ? { startDate: start ?? null } : {}),
+          targetLaunch: dates['Target launch date'], actualLaunch: dates['Actual launch date'],
           nextStep: longText('Next step', 300), nextStepDue: dates['Next step due'], comment: longText('Comment', 5000),
           lastEditedOn: dates['Last updated'], updatedByName: longText('Updated by', 150),
         };
         if (row.nextStep && !row.nextStepDue) err(S, i, 'Next step due', 'product.nextStepDueRequired', 'Enter when the next step is due.');
         if (stage && errors.length === before) {
-          for (const p of productProblems({ name, stage, readinessPct: row.readinessPct, targetLaunch: row.targetLaunch, actualLaunch: row.actualLaunch })) {
-            const field = { name: 'Product name', readinessPct: 'Readiness %', targetLaunch: 'Target launch date', actualLaunch: 'Actual launch date' }[p.field] ?? p.field;
+          const cfg = { codes: Object.keys(STAGE_LABEL), launch: Object.keys(STAGE_LABEL).includes('LAUNCHED') ? 'LAUNCHED' : Object.keys(STAGE_LABEL).at(-1)! };
+          for (const p of productProblems({ name, stage, readinessPct: row.readinessPct, targetLaunch: row.targetLaunch, actualLaunch: row.actualLaunch, startDate: row.startDate ?? null }, cfg, STAGE_LABEL)) {
+            const field = { name: 'Product name', readinessPct: 'Readiness %', targetLaunch: 'Target launch date', actualLaunch: 'Actual launch date', startDate: COL_START }[p.field] ?? p.field;
             err(S, i, field, p.code, p.message);
           }
         }
@@ -337,8 +367,9 @@ export async function parseWorkbook(buffer: Buffer): Promise<Parsed> {
         if (!d) err(S, i, 'Update date', d === null ? 'update.dateRequired' : 'date.invalid', d === null ? 'Enter the update date.' : 'Not a date (type dd/mm/yyyy).');
         const code = str(c(r, 'Product code'))?.toUpperCase() ?? '';
         if (!code) err(S, i, 'Product code', 'update.codeRequired', 'Enter the product code.');
-        const health = listValue(c(r, 'Health'), HEALTH_LABEL);
-        if (health === undefined) err(S, i, 'Health', 'update.healthInvalid', `"${str(c(r, 'Health'))}" is not a health value.`);
+        const uStatusCol = h.get(COL_STATUS.toLowerCase()) ?? h.get(COL_STATUS_OLD.toLowerCase());
+        const health = uStatusCol ? listValue(r.getCell(uStatusCol).value, HEALTH_LABEL, STATUS_ALIASES) : null;
+        if (health === undefined) err(S, i, COL_STATUS, 'update.statusInvalid', `"${str(r.getCell(uStatusCol!).value)}" is not a status.`);
         const readiness = normaliseReadiness(plain(c(r, 'Readiness %')));
         if (readiness !== null && (Number.isNaN(readiness) || readiness < 0 || readiness > 100)) err(S, i, 'Readiness %', 'update.readinessInvalid', 'Readiness must be from 0% to 100%.');
         const summary = str(c(r, 'Progress summary'));
@@ -413,9 +444,9 @@ interface DbProduct {
   priority: PriorityCode | null;
   owner_name: string | null;
   readiness_pct: number | null;
+  start_date: unknown;
   target_launch: unknown;
   actual_launch: unknown;
-  project_type: ProjectTypeCode | null;
   next_step: string | null;
   next_step_due: unknown;
   comment: string | null;
@@ -427,14 +458,13 @@ async function dbProducts(db: Db): Promise<DbProduct[]> {
   return rows<DbProduct>(
     db,
     `SELECT p.product_id, p.code, p.name, f.label AS family, p.subfamily, p.brand, p.description, st.code AS stage, p.stage_id, h.code AS health, pr.code AS priority,
-            p.owner_name, p.readiness_pct, p.target_launch, p.actual_launch, pt.code AS project_type, p.next_step, p.next_step_due, p.comment,
+            p.owner_name, p.readiness_pct, p.start_date, p.target_launch, p.actual_launch, p.next_step, p.next_step_due, p.comment,
             p.last_edited_on, p.updated_by_name
        FROM pdt_product p
        JOIN pdt_dropdown_value st ON st.value_id = p.stage_id
        LEFT JOIN pdt_dropdown_value f ON f.value_id = p.family_id
-       LEFT JOIN pdt_dropdown_value h ON h.value_id = p.health_id
+       LEFT JOIN pdt_dropdown_value h ON h.value_id = p.status_override_id
        LEFT JOIN pdt_dropdown_value pr ON pr.value_id = p.priority_id
-       LEFT JOIN pdt_dropdown_value pt ON pt.value_id = p.project_type_id
       WHERE p.deleted_at IS NULL`,
   );
 }
@@ -447,13 +477,13 @@ const PRODUCT_FIELDS: [keyof ProductRow, string, (d: DbProduct) => unknown][] = 
   ['brand', 'Brand', (d) => d.brand ?? UNASSIGNED_BRAND],
   ['description', 'Description', (d) => d.description],
   ['stage', 'Pipeline stage', (d) => d.stage],
-  ['health', 'Health', (d) => d.health],
+  ['health', 'Status', (d) => d.health],
   ['priority', 'Priority', (d) => d.priority],
   ['owner', 'Owner', (d) => d.owner_name],
   ['readinessPct', 'Readiness %', (d) => (d.readiness_pct === null ? null : Number(d.readiness_pct))],
   ['targetLaunch', 'Target launch date', (d) => isoDate(d.target_launch)],
   ['actualLaunch', 'Actual launch date', (d) => isoDate(d.actual_launch)],
-  ['projectType', 'Project type', (d) => d.project_type],
+  ['startDate', 'Start date', (d) => isoDate(d.start_date)],
   ['nextStep', 'Next step', (d) => d.next_step],
   ['nextStepDue', 'Next step due', (d) => isoDate(d.next_step_due)],
   ['comment', 'Comment', (d) => d.comment],
@@ -465,6 +495,9 @@ const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
 
 function changedFields(row: ProductRow, d: DbProduct): string[] {
   return PRODUCT_FIELDS.filter(([k, , get]) => {
+    // no Start date column: the date is kept; a blank / automatic Status keeps a manual one
+    if (k === 'startDate' && row.startDate === undefined) return false;
+    if (k === 'health' && row.health === null) return false;
     const a = row[k];
     const b = get(d);
     if (k === 'family' && typeof a === 'string' && typeof b === 'string') return a.toLowerCase() !== b.toLowerCase();
@@ -513,6 +546,7 @@ interface Plan {
 const dupKey = (date: string, code: string, summary: string) => `${date}|${code.toUpperCase()}|${summary.trim().toLowerCase()}`;
 
 async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Promise<Plan> {
+  await setImportLists(db);
   const parsed = await parseWorkbook(buffer);
   const errors = parsed.errors;
   const err = (sheet: string, row: number, field: string, code: string, message: string) => errors.push({ sheet, row, field, code, message });
@@ -526,6 +560,7 @@ async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Pr
   let famNew = 0;
   let famChanged = 0;
   const knownFamilies = new Set(familyIds.keys());
+  const knownBrands = new Set((await rows<{ label: string }>(db, "SELECT label FROM pdt_dropdown_value WHERE list_key = 'brand'")).map((b) => b.label.toLowerCase()));
   for (const f of parsed.families) {
     const k = f.name.toLowerCase();
     if (!knownFamilies.has(k)) famNew += 1;
@@ -551,6 +586,7 @@ async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Pr
       }
     }
     if (p.family && !knownFamilies.has(p.family.toLowerCase())) err(SHEETS.products, p.row, 'Family', 'product.familyUnknown', `"${p.family}" is not in Lists › Product family.`);
+    if (p.brand !== UNASSIGNED_BRAND && !knownBrands.has(p.brand.toLowerCase())) err(SHEETS.products, p.row, PRODUCT_BRAND, 'product.brandUnknown', `"${p.brand}" is not in the Brands list (Admin › Product Development Settings › Brands).`);
   }
   const fileCodes = new Set(parsed.products.map((p) => p.code).filter(Boolean));
   const productExists = (code: string) => fileCodes.has(code) || existing.has(code);
@@ -595,10 +631,7 @@ async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Pr
   let stageChanges = 0;
   for (const p of parsed.products) {
     if (!p.code) continue;
-    if (p.health === 'BLOCKED' && !openBlockerCodes.has(p.code)) {
-      err(SHEETS.products, p.row, 'Health', 'product.blockedNeedsBlocker', 'Health is Blocked but the product has no open Blocker: add it to the Blockers & decisions sheet.');
-    }
-    if (openBlockerCodes.has(p.code) && p.stage !== 'LAUNCHED' && p.health !== 'BLOCKED') healthForced.push(p.code);
+    // Blocked / Canceled are manual statuses (2026-12-01): no Blocker needed, an open Blocker forces nothing.
     const d = existing.get(p.code);
     if (!d) {
       products.push({ code: p.code, name: p.name, action: 'new', fields: [], stageFrom: null, stageTo: p.stage });
@@ -630,8 +663,9 @@ async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Pr
 
   // "Where we stand" after the import: the file's products + products kept from the database.
   const matrix = new Map<string, Record<StageCode, number>>();
+  const stageCodes = Object.keys(STAGE_LABEL);
   const bump = (fam: string, st: StageCode) => {
-    if (!matrix.has(fam)) matrix.set(fam, Object.fromEntries(STAGES.map((s) => [s, 0])) as Record<StageCode, number>);
+    if (!matrix.has(fam)) matrix.set(fam, Object.fromEntries(stageCodes.map((s) => [s, 0])) as Record<StageCode, number>);
     matrix.get(fam)![st] += 1;
   };
   for (const p of parsed.products) if (p.code) bump(p.family ?? 'Family not set', p.stage);
@@ -643,7 +677,7 @@ async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Pr
       const ib = famOrder.findIndex((f) => f.toLowerCase() === b[0].toLowerCase());
       return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
     })
-    .map(([family, counts]) => ({ family, counts, total: STAGES.reduce((n, s) => n + counts[s], 0) }));
+    .map(([family, counts]) => ({ family, counts, total: stageCodes.reduce((n, s) => n + (counts[s] ?? 0), 0) }));
 
   const errorsBy = (sheet: string) => errors.filter((e) => e.sheet === sheet).length;
   const sorted = [...errors].sort((a, b) => a.sheet.localeCompare(b.sheet) || a.row - b.row);
@@ -719,19 +753,21 @@ export async function confirmImport(buffer: Buffer, fileName: string, expectedSh
       }
       const values = [
         p.name, p.family ? familyIds.get(p.family.toLowerCase())! : null, p.subfamily, p.brand, p.description, userId(p.owner), p.owner,
-        p.priority ? await codeId(conn, 'priority', p.priority) : null, await codeId(conn, 'stage', p.stage), p.health ? await codeId(conn, 'health', p.health) : null,
-        p.readinessPct, p.targetLaunch, p.actualLaunch, p.projectType ? await codeId(conn, 'project_type', p.projectType) : null,
+        p.priority ? await codeId(conn, 'priority', p.priority) : null, await codeId(conn, 'stage', p.stage),
+        p.readinessPct, p.targetLaunch, p.actualLaunch,
         p.nextStep, p.nextStepDue, p.comment, p.lastEditedOn, p.updatedByName,
       ];
+      // a manual status from the file (Blocked / Canceled / added): set as the override; blank / automatic keeps the product's
+      const overrideId = p.health ? await codeId(conn, 'status', p.health) : null;
       const d = existing.get(p.code);
       if (!d) {
         const { insertId } = await exec(
           conn,
-          `INSERT INTO pdt_product (code, name, family_id, subfamily, brand, description, owner_user_id, owner_name, priority_id, stage_id, health_id, readiness_pct,
-                                    target_launch, actual_launch, project_type_id, next_step, next_step_due, comment, last_edited_on, updated_by_name,
-                                    stage_since, created_by, updated_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [p.code, ...values, today, uid, uid],
+          `INSERT INTO pdt_product (code, name, family_id, subfamily, brand, description, owner_user_id, owner_name, priority_id, stage_id, readiness_pct,
+                                    target_launch, actual_launch, next_step, next_step_due, comment, last_edited_on, updated_by_name,
+                                    stage_since, created_by, updated_by, start_date, status_override_id, status_override_by, status_override_by_name, status_override_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? IS NULL, NULL, UTC_TIMESTAMP()))`,
+          [p.code, ...values, today, uid, uid, p.startDate ?? null, overrideId, overrideId ? uid : null, overrideId ? 'Excel import' : null, overrideId],
         );
         await exec(conn, 'INSERT INTO pdt_stage_history (product_id, from_stage_id, to_stage_id, changed_on, changed_by, comment) VALUES (?, NULL, ?, ?, ?, ?)', [insertId, await codeId(conn, 'stage', p.stage), today, uid, IMPORT_COMMENT]);
         ids.set(p.code, insertId);
@@ -740,11 +776,17 @@ export async function confirmImport(buffer: Buffer, fileName: string, expectedSh
         const stageChanged = d.stage !== p.stage;
         await exec(
           conn,
-          `UPDATE pdt_product SET name = ?, family_id = ?, subfamily = ?, brand = ?, description = ?, owner_user_id = ?, owner_name = ?, priority_id = ?, stage_id = ?, health_id = ?,
-                  readiness_pct = ?, target_launch = ?, actual_launch = ?, project_type_id = ?, next_step = ?, next_step_due = ?, comment = ?, last_edited_on = ?,
-                  updated_by_name = ?, stage_since = IF(?, ?, stage_since), health_review_required = 0, updated_by = ?
+          `UPDATE pdt_product SET name = ?, family_id = ?, subfamily = ?, brand = ?, description = ?, owner_user_id = ?, owner_name = ?, priority_id = ?, stage_id = ?,
+                  readiness_pct = ?, target_launch = ?, actual_launch = ?, next_step = ?, next_step_due = ?, comment = ?, last_edited_on = ?,
+                  updated_by_name = ?, stage_since = IF(?, ?, stage_since), updated_by = ?,
+                  start_date = IF(?, ?, start_date),
+                  status_override_by = IF(? IS NULL OR status_override_id <=> ?, status_override_by, ?),
+                  status_override_by_name = IF(? IS NULL OR status_override_id <=> ?, status_override_by_name, 'Excel import'),
+                  status_override_at = IF(? IS NULL OR status_override_id <=> ?, status_override_at, UTC_TIMESTAMP()),
+                  status_override_id = COALESCE(?, status_override_id)
             WHERE product_id = ?`,
-          [...values, stageChanged ? 1 : 0, today, uid, d.product_id],
+          [...values, stageChanged ? 1 : 0, today, uid, p.startDate !== undefined ? 1 : 0, p.startDate ?? null,
+            overrideId, overrideId, uid, overrideId, overrideId, overrideId, overrideId, overrideId, d.product_id],
         );
         if (stageChanged) {
           await exec(conn, 'INSERT INTO pdt_stage_history (product_id, from_stage_id, to_stage_id, changed_on, changed_by, comment) VALUES (?, ?, ?, ?, ?, ?)', [d.product_id, d.stage_id, await codeId(conn, 'stage', p.stage), today, uid, IMPORT_COMMENT]);
@@ -786,7 +828,7 @@ export async function confirmImport(buffer: Buffer, fileName: string, expectedSh
         conn,
         `INSERT INTO pdt_status_update (product_id, update_date, health_id, readiness_pct, summary, next_step, next_step_due, updated_by_name, created_by, updated_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [pid, u.updateDate, u.health ? await codeId(conn, 'health', u.health) : null, u.readinessPct, u.summary, u.nextStep, u.nextStepDue, u.updatedByName, uid, uid],
+        [pid, u.updateDate, u.health ? await codeId(conn, 'status', u.health) : null, u.readinessPct, u.summary, u.nextStep, u.nextStepDue, u.updatedByName, uid, uid],
       );
       updated.add(pid);
     }
@@ -847,7 +889,9 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
     ['Status updates', 'Add a NEW row per update. Exact duplicates (date + code + summary) are skipped.'],
     ['Blockers & decisions', 'Upsert by ID. Resolved needs a resolution note and the resolved date.'],
     ['Readiness %', '0% to 100% (45% or 0.45).'],
-    ['Brand', 'Products › Brand (last column): pick from Lists › Brand. Blank = Unassigned.'],
+    ['Brand', 'Products › Brand (last column): pick from Lists › Brand (Admin › Product Development Settings › Brands). Blank = Unassigned.'],
+    ['Status', 'Automatic: On Track / At Risk from Start date, Target launch date and the stage. Type Blocked or Canceled (or an added status) to set it by hand; blank or On Track / At Risk keeps the automatic one. Older files: the "Health" column is read the same way.'],
+    ['Start date', 'When development started (dd/mm/yyyy). Without it the status is "Not set".'],
   ]);
   readme.getColumn(1).width = 24;
   readme.getColumn(2).width = 110;
@@ -860,21 +904,24 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
     for (const c of pctCols) ws.getColumn(c).numFmt = '0%';
     return ws;
   };
-  const P = sheet(SHEETS.products, [...PRODUCT_COLUMNS, 'Days to launch', 'Flag', PRODUCT_BRAND].map((h) => [h, h === 'Description' || h === 'Comment' ? 40 : h === 'Product name' ? 28 : 16] as [string, number]), [11, 12, 15, 17], [10]);
+  await setImportLists();
+  const P = sheet(SHEETS.products, [...TEMPLATE_PRODUCT_COLUMNS, 'Days to launch', 'Flag', PRODUCT_BRAND].map((h) => [h, h === 'Description' || h === 'Comment' ? 40 : h === 'Product name' ? 28 : 16] as [string, number]), [11, 12, 13, 15, 17], [10]);
   for (const p of products) {
     const m = more.get(p.code);
     const flag = productFlag(p, open.get(p.productId) ?? 0, today, settings);
     P.addRow([
-      p.code, p.name, p.family, p.subfamily, m?.description ?? null, STAGE_LABEL[p.stage], p.health ? HEALTH_LABEL[p.health] : null, p.priority ? PRIORITY_LABEL[p.priority] : null,
-      p.ownerName, p.readinessPct === null ? null : p.readinessPct / 100, asDate(p.targetLaunch), asDate(p.actualLaunch), p.projectType ? PROJECT_LABEL[p.projectType] : null,
+      p.code, p.name, p.family, p.subfamily, m?.description ?? null, STAGE_LABEL[p.stage] ?? p.stage,
+      // the manual status only (the automatic one is recomputed on import)
+      p.statusOverride ? HEALTH_LABEL[p.statusOverride] ?? p.statusOverride : null, p.priority ? PRIORITY_LABEL[p.priority] : null,
+      p.ownerName, p.readinessPct === null ? null : p.readinessPct / 100, asDate(p.startDate), asDate(p.targetLaunch), asDate(p.actualLaunch),
       p.nextStep, asDate(p.nextStepDue), m?.comment ?? null, asDate(isoDate(m?.last_edited_on)), m?.updated_by_name ?? null,
-      p.stage === 'LAUNCHED' || !p.targetLaunch ? null : daysBetween(today, p.targetLaunch),
-      flag ? { OPEN_BLOCKER: 'Open blocker', TARGET_PASSED: 'Target date passed', HEALTH_NOT_SET: 'Health not set', LAUNCH_SOON_LOW_READINESS: 'Launch soon, low readiness' }[flag] : null,
+      p.launched || !p.targetLaunch ? null : daysBetween(today, p.targetLaunch),
+      flag ? FLAG_LABEL[flag] : null,
       p.brand === UNASSIGNED_BRAND ? null : p.brand,
     ]);
   }
-  const U = sheet(SHEETS.updates, [['Update date', 13], ['Product code', 12], ['Product name (auto)', 28], ['Health', 11], ['Readiness %', 11], ['Progress summary', 50], ['Next step', 30], ['Next step due', 13], ['Updated by', 18]], [1, 8], [5]);
-  for (const u of updates) U.addRow([asDate(isoDate(u.update_date)), u.code, u.name, u.health ? HEALTH_LABEL[u.health] : null, u.readiness_pct === null ? null : Number(u.readiness_pct) / 100, u.summary, u.next_step, asDate(isoDate(u.next_step_due)), u.updated_by]);
+  const U = sheet(SHEETS.updates, [['Update date', 13], ['Product code', 12], ['Product name (auto)', 28], [COL_STATUS, 11], ['Readiness %', 11], ['Progress summary', 50], ['Next step', 30], ['Next step due', 13], ['Updated by', 18]], [1, 8], [5]);
+  for (const u of updates) U.addRow([asDate(isoDate(u.update_date)), u.code, u.name, u.health ? HEALTH_LABEL[u.health] ?? u.health : null, u.readiness_pct === null ? null : Number(u.readiness_pct) / 100, u.summary, u.next_step, asDate(isoDate(u.next_step_due)), u.updated_by]);
   const byId = new Map(products.map((p) => [p.productId, p]));
   const B = sheet(SHEETS.blockers, [['ID', 9], ['Product code', 12], ['Product name (auto)', 28], ['Type', 16], ['Title', 32], ['Required action / decision', 40], ['Owner', 18], ['Raised on', 12], ['Due date', 12], ['Status', 12], ['Resolution note', 34], ['Resolved date', 13], ['Overdue? (auto)', 10]], [8, 9, 12]);
   for (const b of [...blockers].sort((a, c) => (a.externalId ?? '').localeCompare(c.externalId ?? '', undefined, { numeric: true }))) {
@@ -883,12 +930,13 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
     const overdue = (b.status === 'OPEN' || b.status === 'IN_PROGRESS') && b.dueDate < today;
     B.addRow([b.externalId, p.code, p.name, KIND_LABEL[b.kind], b.title, b.requiredAction, b.ownerName, asDate(b.raisedOn), asDate(b.dueDate), STATUS_LABEL[b.status], b.resolutionNote, asDate(b.resolvedAt), overdue ? 'OVERDUE' : null]);
   }
-  const L = sheet(SHEETS.lists, [['Stage', 14], ['Health', 11], ['Priority', 10], ['Project type', 14], ['Blocker type', 16], ['Blocker status', 14], ['Owners (type names)', 22], [LIST_FAMILY, 30], [LIST_FAMILY_DESC, 90], [PRODUCT_BRAND, 20]], []);
+  const L = sheet(SHEETS.lists, [['Stage', 14], [COL_STATUS, 11], ['Priority', 10], ['Blocker type', 16], ['Blocker status', 14], ['Owners (type names)', 22], [LIST_FAMILY, 30], [LIST_FAMILY_DESC, 90], [PRODUCT_BRAND, 20]], []);
   const fams = dropdowns.filter((d) => d.list_key === 'family' && d.is_active);
   const owners = [...new Set(products.map((p) => p.ownerName).filter((o): o is string => Boolean(o)))].sort();
-  const brands = [...new Set(products.map((p) => p.brand).filter((b) => b !== UNASSIGNED_BRAND))].sort();
+  const brands = dropdowns.filter((d) => d.list_key === 'brand' && d.is_active).map((d) => d.label);
   const cols = [
-    STAGES.map((s) => STAGE_LABEL[s]), HEALTHS.map((h) => HEALTH_LABEL[h]), PRIORITIES.map((p) => PRIORITY_LABEL[p]), PROJECT_TYPES.map((p) => PROJECT_LABEL[p]),
+    dropdowns.filter((d) => d.list_key === 'stage' && d.is_active).map((d) => d.label), dropdowns.filter((d) => d.list_key === 'status' && d.is_active).map((d) => d.label),
+    PRIORITIES.map((p) => PRIORITY_LABEL[p]),
     ['Blocker', 'Decision needed'], BLOCKER_STATUSES.map((s) => STATUS_LABEL[s]), owners, fams.map((f) => f.label), fams.map((f) => f.description ?? ''), brands,
   ];
   const n = Math.max(...cols.map((c) => c.length));

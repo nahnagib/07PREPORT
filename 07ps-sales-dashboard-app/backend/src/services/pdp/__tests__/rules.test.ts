@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  afterGateApproved, assertWeightsTotal100, checkCapacity, checkSubmit, computeKpis, evaluateDecision, fastTrackOverdue,
-  gatePreconditionErrors, gatesWithoutApprovers, inFreeze, projectMix, quarterRange, scoreRound, weightedScore,
-  type Criterion, type DecisionInput, type GateFacts, type KpiTarget, type SignoffRule,
+  afterGateApproved, assertWeightsTotal100, checkCapacity, checkSubmit, evaluateDecision, fastTrackOverdue,
+  gatePreconditionErrors, gatesWithoutApprovers, inFreeze, scoreRound, weightedScore,
+  type Criterion, type DecisionInput, type GateFacts, type SignoffRule,
 } from '../rules';
-import { SEED_CRITERIA, SEED_GATE_RULES, SEED_KPI_TARGETS } from '../seedConfig';
+import { SEED_CRITERIA, SEED_GATE_RULES } from '../seedConfig';
 import { PdpError } from '../errors';
 
 /** Every rule of docs/product-development-plan.md section 3, allowed and blocked, without a database. */
@@ -185,11 +185,7 @@ describe('capacity (max 6 active projects)', () => {
     expect(codeOf(() => evaluateDecision(decision({ roleCode: 'CHAIRMAN', userRoles: ['CHAIRMAN'], capacity: { active: 6, max: 6 } })))).toBe('capacity.full');
     expect(evaluateDecision(decision({ capacity: { active: 6, max: 6 }, overrideReason: 'urgent tender' }))).toMatchObject({ completesGate: true, capacityOverride: true });
   });
-  it('the 50/30/20 mix is a warning only', () => {
-    const m = projectMix(['planned', 'unplanned', 'unplanned', 'unplanned'], { planned: 50, unplanned: 30, innovation: 20 });
-    expect(m.rows.map((r) => [r.classification, r.count, r.pct])).toEqual([['planned', 1, 25], ['unplanned', 3, 75], ['innovation', 0, 0]]);
-    expect(m.warning).toBe(true);
-  });
+
 });
 
 describe('peak-season freeze and submission (G0 -> G1)', () => {
@@ -236,71 +232,3 @@ describe('No approver assigned for G_', () => {
 });
 
 // ------------------------------------------------------------------------------------------------ KPIs
-
-const TARGETS: KpiTarget[] = SEED_KPI_TARGETS.map(([kpi_code, label, target, comparator, unit]) => ({ kpi_code, label, target, comparator, unit }));
-
-describe('KPI formulas (one fixture, 2026-Q4)', () => {
-  const { from, to } = quarterRange('2026-Q4');
-  const tiles = computeKpis({
-    launches: [
-      { projectId: 1, classification: 'planned', launchedAt: '2026-10-20', submittedAt: '2026-09-01', targetLaunchDate: '2026-10-31' }, // 49 d, on time
-      { projectId: 2, classification: 'innovation', launchedAt: '2026-11-05', submittedAt: '2026-08-07', targetLaunchDate: '2026-10-31' }, // 90 d, late
-      { projectId: 3, classification: 'reformulation', launchedAt: '2026-12-01', submittedAt: '2026-10-02', targetLaunchDate: null }, // 60 d, no target = late
-      { projectId: 4, classification: 'planned', launchedAt: '2026-09-30', submittedAt: '2026-08-01', targetLaunchDate: '2026-12-31' }, // Q3: outside
-    ],
-    fieldTrials: [
-      { projectId: 1, date: '2026-10-01', passed: true }, { projectId: 1, date: '2026-10-08', passed: true },
-      { projectId: 2, date: '2026-10-09', passed: true }, { projectId: 2, date: '2026-11-01', passed: false },
-      { projectId: 5, date: '2026-09-01', passed: false }, // Q3: outside
-    ],
-    labTests: [
-      { projectId: 1, trialNo: 1, date: '2026-10-02', passed: true }, { projectId: 1, trialNo: 1, date: '2026-10-02', passed: true },
-      { projectId: 2, trialNo: 1, date: '2026-10-03', passed: true }, { projectId: 2, trialNo: 1, date: '2026-10-03', passed: false },
-      { projectId: 2, trialNo: 2, date: '2026-10-10', passed: true }, // a later trial does not rescue the first pass
-      { projectId: 3, trialNo: 1, date: '2026-09-20', passed: true }, // first trial in Q3: outside
-    ],
-    docErrors: [
-      { projectId: 1, severity: 'minor', foundDate: '2026-10-05' }, { projectId: 2, severity: 'critical', foundDate: '2026-11-02' },
-      { projectId: 3, severity: 'critical', foundDate: '2026-08-02' },
-    ],
-  }, TARGETS, from, to);
-  const t = Object.fromEntries(tiles.map((x) => [x.code, x]));
-
-  it('quarter range', () => {
-    expect(quarterRange('2026-Q4')).toEqual({ from: '2026-10-01', to: '2026-12-31' });
-    expect(quarterRange('2024-Q1')).toEqual({ from: '2024-01-01', to: '2024-03-31' });
-  });
-  it('new products = G5 approvals that are not reformulations (2 < 3: red); reformulations = 1 (< 2: red)', () => {
-    expect(t.NEW_PRODUCTS).toMatchObject({ value: 2, status: 'red', projectIds: [1, 2] });
-    expect(t.REFORMULATIONS).toMatchObject({ value: 1, status: 'red', projectIds: [3] });
-  });
-  it('field-trial success = passed / all trials in the period: 3/4 = 75% (< 80: red)', () => {
-    expect(t.FIELD_TRIAL_SUCCESS).toMatchObject({ value: 75, numerator: 3, denominator: 4, status: 'red' });
-  });
-  it('first-pass lab success = projects whose trial 1 passed every target: 1/2 = 50%', () => {
-    expect(t.FIRST_PASS_LAB).toMatchObject({ value: 50, numerator: 1, denominator: 2, status: 'red' });
-  });
-  it('on-time = launched on/before target: 1/3 = 33.3%', () => {
-    expect(t.ON_TIME).toMatchObject({ value: 33.3, numerator: 1, denominator: 3, status: 'red' });
-  });
-  it('cycle time = average days G0 submission -> G5 approval: (49 + 90 + 60) / 3 = 66.3 (> 60: red)', () => {
-    expect(t.CYCLE_TIME).toMatchObject({ value: 66.3, status: 'red' });
-  });
-  it('critical documentation errors in the period: 1 (> 0: red); minor ones do not count', () => {
-    expect(t.CRITICAL_DOC_ERRORS).toMatchObject({ value: 1, status: 'red' });
-  });
-  it('an empty quarter: counts are 0 (green only where 0 meets the target), rates have no data', () => {
-    const empty = Object.fromEntries(computeKpis({ launches: [], fieldTrials: [], labTests: [], docErrors: [] }, TARGETS, from, to).map((x) => [x.code, x]));
-    expect(empty.NEW_PRODUCTS).toMatchObject({ value: 0, status: 'red' });
-    expect(empty.CRITICAL_DOC_ERRORS).toMatchObject({ value: 0, status: 'green' });
-    expect(empty.FIELD_TRIAL_SUCCESS).toMatchObject({ value: null, status: 'none' });
-    expect(empty.CYCLE_TIME).toMatchObject({ value: null, status: 'none' });
-  });
-  it('green when the target is met', () => {
-    const good = Object.fromEntries(computeKpis({
-      launches: [1, 2, 3].map((i) => ({ projectId: i, classification: 'planned' as const, launchedAt: '2026-10-10', submittedAt: '2026-09-10', targetLaunchDate: '2026-10-10' })),
-      fieldTrials: [{ projectId: 1, date: '2026-10-01', passed: true }], labTests: [{ projectId: 1, trialNo: 1, date: '2026-10-01', passed: true }], docErrors: [],
-    }, TARGETS, from, to).map((x) => [x.code, x]));
-    expect(['NEW_PRODUCTS', 'FIELD_TRIAL_SUCCESS', 'FIRST_PASS_LAB', 'ON_TIME', 'CYCLE_TIME', 'CRITICAL_DOC_ERRORS'].map((c) => good[c].status)).toEqual(Array(6).fill('green'));
-  });
-});

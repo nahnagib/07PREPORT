@@ -1,9 +1,11 @@
 'use client';
 import React, { useMemo } from 'react';
-import { DateInput, Select } from '@07ps/ui';
+import { DateInput, Select, VisualInfoIcons } from '@07ps/ui';
 import { FilterBar as SharedFilterBar } from '../FilterBar';
 import { usePdp } from '../../lib/pdp/hooks';
-import { EMPTY_FILTERS, NOT_SET, TRACKER, countActiveFilters, type DropdownValue, type Filters, type HealthCode, type Options, type PriorityCode, type StageCode } from '../../lib/pdt/api';
+import { Pin } from 'lucide-react';
+import { vh } from '../../lib/visualHelp';
+import { EMPTY_FILTERS, NOT_SET, STATUS_LAUNCHED, STATUS_NOT_SET, TRACKER, countActiveFilters, type DropdownValue, type Filters, type HealthCode, type Options, type PriorityCode, type Product, type StageCode } from '../../lib/pdt/api';
 import s from './Pdt.module.css';
 
 /** The tracker's /options (lists, settings, owners, subfamilies, today). */
@@ -12,11 +14,15 @@ export function useTrackerOptions(revision = 0) {
 }
 
 export interface Lookup {
+  /** Active stages in order (the Launched stage last). */
   stages: DropdownValue[];
+  /** Statuses (was Health). */
   health: DropdownValue[];
   priorities: DropdownValue[];
   families: DropdownValue[];
-  projectTypes: DropdownValue[];
+  brands: DropdownValue[];
+  /** The Launched stage's code. */
+  launchStage: string;
   of: (list: DropdownValue['list_key'], code: string | null | undefined) => DropdownValue | undefined;
   label: (list: DropdownValue['list_key'], code: string | null | undefined) => string;
   familyColor: (familyId: number | null | undefined) => string;
@@ -28,11 +34,12 @@ export function useLookup(options: Options | null): Lookup {
     const byList = (k: DropdownValue['list_key']) => all.filter((d) => d.list_key === k).sort((a, b) => a.sort_order - b.sort_order);
     const of = (list: DropdownValue['list_key'], code: string | null | undefined) => (code ? all.find((d) => d.list_key === list && d.code === code) : undefined);
     return {
-      stages: byList('stage'),
-      health: byList('health'),
+      stages: byList('stage').filter((x) => x.is_active).sort((a, b) => Number(a.is_launch_stage ?? 0) - Number(b.is_launch_stage ?? 0) || a.sort_order - b.sort_order),
+      health: byList('status').filter((x) => x.is_active),
       priorities: byList('priority'),
       families: byList('family'),
-      projectTypes: byList('project_type'),
+      brands: byList('brand').filter((x) => x.is_active),
+      launchStage: options?.launchStage ?? all.find((d) => d.list_key === 'stage' && d.is_launch_stage)?.code ?? 'LAUNCHED',
       of,
       label: (list, code) => of(list, code)?.label ?? code ?? '',
       familyColor: (id) => all.find((d) => d.list_key === 'family' && d.value_id === id)?.color ?? '#8a94a6',
@@ -71,11 +78,26 @@ export function Chip({ color, children, title }: { color: string; children: Reac
   );
 }
 
-/** Health chip; "Health not set" in a neutral dashed chip so the gap is visible but calm. */
-export function HealthChip({ code, lookup }: { code: HealthCode | null; lookup: Lookup }) {
-  if (!code) return <span className={s.chipUnset}>Health not set</span>;
-  const v = lookup.of('health', code);
-  return <Chip color={v?.color ?? '#8a94a6'}>{v?.label ?? code}</Chip>;
+/**
+ * Status chip (was Health, 2026-12-01). "Status not set" (no start date / target launch) in a neutral dashed chip, "—"
+ * for a launched product, and a pin when the status was set by hand (tooltip: who, when, why).
+ */
+export function HealthChip({ code, lookup, product }: { code: HealthCode | null; lookup: Lookup; product?: Pick<Product, 'statusOverride' | 'overrideBy' | 'overrideAt' | 'overrideReason'> }) {
+  if (code === STATUS_LAUNCHED) return <span className={s.muted} title="Launched: no status">—</span>;
+  if (!code || code === STATUS_NOT_SET) return <span className={s.chipUnset} title="Needs a start date and a target launch date">Status not set</span>;
+  const v = lookup.of('status', code);
+  const manual = product?.statusOverride ? manualNote(product) : null;
+  return (
+    <span className={s.statusWrap}>
+      <Chip color={v?.color ?? '#8a94a6'}>{v?.label ?? code}</Chip>
+      {manual && <span className={s.pin} title={manual} aria-label={manual} data-testid="status-manual"><Pin size={11} aria-hidden /></span>}
+    </span>
+  );
+}
+
+/** "Set by hand by Omar Ali on 01 Dec 2026 14:05 · Waiting for raw material". */
+export function manualNote(p: Pick<Product, 'overrideBy' | 'overrideAt' | 'overrideReason'>): string {
+  return [`Set by hand${p.overrideBy ? ` by ${p.overrideBy}` : ''}${p.overrideAt ? ` on ${fmtStamp(p.overrideAt)}` : ''}`, p.overrideReason].filter(Boolean).join(' · ');
 }
 
 /** Stage chips use the accent like the draft (the column colour is for the kanban only). */
@@ -110,7 +132,7 @@ const searchLabel: React.CSSProperties = { display: 'block', fontSize: 12, textT
 
 /**
  * The page's filters in the app's shared filter bar (components/FilterBar: "Filters" header with the active-filter badge,
- * Hide / Show filters, Reset filters, the info line on the right): Search, Family, Brand, Subfamily, Stage, Health,
+ * Hide / Show filters, Reset filters, the info line on the right): Search, Family, Brand, Subfamily, Status, Stage,
  * Owner, Priority, Target launch range. Every section of the page follows them.
  */
 export function FilterBar({ filters, onChange, lookup, options, infoText }: { filters: Filters; onChange: (f: Filters) => void; lookup: Lookup; options: Options; infoText?: string }) {
@@ -151,11 +173,12 @@ export function FilterBar({ filters, onChange, lookup, options, infoText }: { fi
             <div style={fieldBox}>
               <Select label="Subfamily" multiSelect searchable options={subs.map((x) => ({ value: x, label: x }))} value={filters.subfamilies} onChange={(v) => set({ subfamilies: v })} />
             </div>
-            <div style={fieldBox}>
-              <Select label="Stage" multiSelect options={byCode(lookup.stages)} value={filters.stages} onChange={(v) => set({ stages: v })} />
+            <div style={fieldBox} className={s.filterInfo}>
+              <Select label="Status" multiSelect options={[...withNotSet(byCode(lookup.health)), { value: STATUS_LAUNCHED, label: 'Launched (no status)' }]} value={filters.health} onChange={(v) => set({ health: v })} />
+              <span><VisualInfoIcons title="Status" {...vh('productDevelopment.statusFilter')} size={12} /></span>
             </div>
             <div style={fieldBox}>
-              <Select label="Health" multiSelect options={withNotSet(byCode(lookup.health))} value={filters.health} onChange={(v) => set({ health: v })} />
+              <Select label="Stage" multiSelect options={byCode(lookup.stages)} value={filters.stages} onChange={(v) => set({ stages: v })} />
             </div>
             <div style={fieldBox}>
               <Select label="Owner" multiSelect searchable options={withNotSet(options.owners.map((o) => ({ value: o, label: o })), 'No owner')} value={filters.owners} onChange={(v) => set({ owners: v })} />

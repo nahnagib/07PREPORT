@@ -59,36 +59,38 @@ import { ApiError } from '../../../lib/api';
 const dd = (list: string, code: string | null, label: string, color: string, sort: number, id: number) => ({ value_id: id, list_key: list, code, label, description: null, color, sort_order: sort, is_active: 1 });
 const STAGE_ROWS = [
   dd('stage', 'IDEA', 'Idea', '#a3abb9', 1, 1), dd('stage', 'RESEARCH', 'Research', '#a99be0', 2, 2), dd('stage', 'DEVELOPMENT', 'Development', '#8a6fdf', 3, 3),
-  dd('stage', 'TESTING', 'Testing', '#6a9fd8', 4, 4), dd('stage', 'LAUNCH_READY', 'Launch ready', '#5bb79a', 5, 5), dd('stage', 'LAUNCHED', 'Launched', '#2e9a73', 6, 6),
+  dd('stage', 'TESTING', 'Testing', '#6a9fd8', 4, 4), dd('stage', 'LAUNCH_READY', 'Pre launch activities', '#5bb79a', 5, 5), dd('stage', 'LAUNCHED', 'Launched', '#2e9a73', 6, 6),
 ];
 const OPTIONS = {
   dropdowns: [
     ...STAGE_ROWS,
-    dd('health', 'ON_TRACK', 'On track', '#2e9a73', 1, 7), dd('health', 'AT_RISK', 'At risk', '#c4892f', 2, 8), dd('health', 'BLOCKED', 'Blocked', '#d0504a', 3, 9),
+    dd('status', 'ON_TRACK', 'On Track', '#2e9a73', 1, 7), dd('status', 'AT_RISK', 'At Risk', '#c4892f', 2, 8), dd('status', 'BLOCKED', 'Blocked', '#d0504a', 3, 9),
+    dd('status', 'CANCELED', 'Canceled', '#8a94a6', 4, 13),
     dd('priority', 'HIGH', 'High', '#c4892f', 1, 10), dd('priority', 'MEDIUM', 'Medium', '#8a94a6', 2, 11), dd('priority', 'LOW', 'Low', '#8a94a6', 3, 12),
     dd('family', null, 'Tile Fixing', '#5b7fd6', 1, 21), dd('family', null, 'Waterproofing', '#3fa3c4', 2, 22),
-    dd('project_type', 'PLANNED', 'Planned', '#8a94a6', 1, 31),
   ],
   settings: { staleDays: 14, roadmapMonths: 4, upcomingWindowDays: 90, followupDueSoonDays: 7, launchSoonDays: 30, launchSoonMinReadiness: 80 },
   users: [], owners: ['Omar Ali'], subfamilies: [{ familyId: 21, subfamily: 'Tile Adhesive' }], brands: ['Xtreme', 'Unassigned'], today: '2026-11-18',
 };
 const product = (code: string, name: string, family: [number, string], stage: string, health: string | null, readiness: number | null, target: string | null, actual: string | null = null, flag: string | null = null) => ({
   productId: Number(code.slice(3)), code, name, familyId: family[0], family: family[1], subfamily: 'Sub', brand: code === 'XT-011' ? 'Xtreme' : 'Unassigned', ownerUserId: null, ownerName: null, priority: null, stage, health,
-  readinessPct: readiness, targetLaunch: target, actualLaunch: actual, projectType: 'PLANNED', nextStep: null, nextStepDue: null, healthReviewRequired: false,
-  stageSince: '2026-11-18', lastUpdateAt: null, stale: false, openBlockers: 0, flag, flagLabel: flag === 'TARGET_PASSED' ? 'Target date passed' : flag === 'HEALTH_NOT_SET' ? 'Health not set' : null,
+  readinessPct: readiness, targetLaunch: target, actualLaunch: actual, nextStep: null, nextStepDue: null, launched: stage === 'LAUNCHED', startDate: null, statusOverride: null,
+  stageSince: '2026-11-18', lastUpdateAt: null, stale: false, openBlockers: 0, flag, flagLabel: flag === 'TARGET_PASSED' ? 'Target date passed' : flag === 'HEALTH_NOT_SET' ? 'Status not set' : null,
 });
 const TF: [number, string] = [21, 'Tile Fixing'];
 const WP: [number, string] = [22, 'Waterproofing'];
-const L1 = product('XT-001', 'XtraCol One', TF, 'LAUNCHED', 'ON_TRACK', 100, null, '2023-05-01');
-const I1 = product('XT-009', 'Wide-Joint Grout', TF, 'IDEA', null, null, '2026-04-01', null, 'TARGET_PASSED');
-const D1 = product('XT-011', 'MonoSeal', WP, 'DEVELOPMENT', null, null, '2027-01-10', null, 'HEALTH_NOT_SET');
+const L1 = product('XT-001', 'XtraCol One', TF, 'LAUNCHED', 'LAUNCHED', 100, null, '2023-05-01');
+const I1 = product('XT-009', 'Wide-Joint Grout', TF, 'IDEA', 'NOT_SET', null, '2026-04-01', null, 'TARGET_PASSED');
+const D1 = product('XT-011', 'MonoSeal', WP, 'DEVELOPMENT', 'NOT_SET', null, '2027-01-10', null, 'HEALTH_NOT_SET');
 const ALL = [L1, I1, D1];
 const zero = { IDEA: 0, RESEARCH: 0, DEVELOPMENT: 0, TESTING: 0, LAUNCH_READY: 0, LAUNCHED: 0 };
 const DASH = {
   today: '2026-11-18', settings: OPTIONS.settings, totalProducts: 3, lastImport: '2026-11-18T10:05:00Z',
   // XT-011 (Jan 2027) is Active and launches within 90 days; XT-009 (Apr 2026) is Planned, date passed.
-  kpis: { total: 3, inMarket: 1, active: 1, planned: 1, plannedNoDate: 0, plannedBeyond: 0, plannedPassed: 1, onTrack: 0, needAttention: 0, upcomingLaunches: 1, healthNotSet: 2, targetPassed: 1 },
-  kpiCodes: { total: ['XT-001', 'XT-009', 'XT-011'], inMarket: ['XT-001'], active: ['XT-011'], planned: ['XT-009'], onTrack: [], needAttention: [], upcomingLaunches: ['XT-011'], healthNotSet: ['XT-009', 'XT-011'] },
+  kpis: { total: 3, inMarket: 1, active: 1, planned: 1, plannedNoDate: 0, plannedBeyond: 0, plannedPassed: 1, onTrack: 0, needAttention: 0, atRisk: 0, blocked: 0, canceled: 0,
+    upcomingLaunches: 1, healthNotSet: 2, startDateNotSet: 2, otherStatus: 0, targetPassed: 1 },
+  kpiCodes: { total: ['XT-001', 'XT-009', 'XT-011'], inMarket: ['XT-001'], active: ['XT-011'], planned: ['XT-009'], onTrack: [], needAttention: [], canceled: [], upcomingLaunches: ['XT-011'],
+    healthNotSet: ['XT-009', 'XT-011'], startDateNotSet: ['XT-009', 'XT-011'], otherStatus: [] },
   stageSummary: {
     stages: STAGE_ROWS.map((d) => ({
       stage: d.code, label: d.label, color: d.color, count: ALL.filter((p) => p.stage === d.code).length,
@@ -106,7 +108,13 @@ const DASH = {
   },
   tracker: ALL,
   roadmap: { months: [{ month: '2026-11', products: [] }, { month: '2026-12', products: [] }, { month: '2027-01', products: [{ code: 'XT-011', name: 'MonoSeal', family: 'Waterproofing', targetLaunch: '2027-01-10', health: null }] }, { month: '2027-02', products: [] }], outsideWindow: 1, windowEnd: '2027-02-16' },
-  byYear: [2023, 2024, 2025, 2026, 2027, 2028].map((year) => ({ year, launched: year === 2023 ? 1 : 0, planned: year === 2026 ? 1 : year === 2027 ? 1 : 0 })),
+  // launched XT-001 in May 2023; planned XT-009 (Apr 2026, overdue) and XT-011 (Jan 2027)
+  heatmap: { years: [2023, 2024, 2025, 2026, 2027].map((year) => ({ year, cells: Array.from({ length: 12 }, (_, i) => ({
+    month: i + 1,
+    launched: year === 2023 && i === 4 ? ['XT-001'] : [],
+    planned: year === 2026 && i === 3 ? ['XT-009'] : year === 2027 && i === 0 ? ['XT-011'] : [],
+    overdue: year === 2026 && i === 3 ? ['XT-009'] : [],
+  })) })) },
   blockers: [],
 };
 
@@ -146,8 +154,15 @@ describe('Product Development Plan dashboard', () => {
     expect(n('inMarket') + n('active') + n('planned')).toBe(n('total'));
     expect(within(portfolio).getByText('No date 0 · >12 months 0 · Date passed 1')).toBeTruthy();
     const status = screen.getByTestId('pdt-kpi-status');
-    for (const label of ['On track', 'Need attention', 'Launches in next 90 days']) expect(within(status).getByText(label)).toBeTruthy();
-    expect(screen.getByTestId('pdt-health-not-set').textContent).toBe('Health not set: 2');
+    // row 2 (2026-12-01): On Track · Need attention · Canceled · Launches in next 90 days, then the "not set" notes
+    expect([...status.querySelectorAll('[data-testid^="pdt-kpi-"]')].map((x) => x.getAttribute('data-testid'))).toEqual(
+      ['pdt-kpi-onTrack', 'pdt-kpi-needAttention', 'pdt-kpi-canceled', 'pdt-kpi-upcomingLaunches']);
+    for (const label of ['On Track', 'Need attention', 'Canceled', 'Launches in next 90 days']) expect(within(status).getByText(label)).toBeTruthy();
+    expect(within(status).getByText('At risk 0 · Blocked 0')).toBeTruthy();
+    expect(screen.getByTestId('pdt-note-healthNotSet').textContent).toBe('Status not set: 2');
+    expect(screen.getByTestId('pdt-note-startDateNotSet').textContent).toBe('Start date not set: 2');
+    // the page "?" (how to use) and no gate overview
+    expect(screen.getByTestId('pdt-page-help')).toBeTruthy();
     expect(within(screen.getByTestId('pdt-roadmap')).getByText('MonoSeal')).toBeTruthy();
     expect(screen.getByTestId('pdt-roadmap-all').textContent).toBe('NEXT 90 DAYS · 1');
     expect([...screen.getByTestId('pdt-roadmap').querySelectorAll('[class*="monthName"]')].map((m) => m.textContent)).toEqual(['NOV 2026', 'DEC 2026', 'JAN 2027', 'FEB 2027']);
@@ -178,7 +193,7 @@ describe('Product Development Plan dashboard', () => {
     expect(within(drill).getByTestId('pdt-drill-count').textContent).toBe('1 product');
     expect(within(drill).getByText('Wide-Joint Grout')).toBeTruthy();
     expect(within(drill).queryByText('MonoSeal')).toBeNull();
-    for (const h of ['Code', 'Product name', 'Brand', 'Family', 'Subfamily', 'Stage', 'Health', 'Priority', 'Owner', 'Readiness %', 'Target launch', 'Days to launch', 'Flag', 'Next step']) {
+    for (const h of ['Code', 'Product name', 'Brand', 'Family', 'Subfamily', 'Stage', 'Status', 'Start date', 'Priority', 'Owner', 'Readiness %', 'Target launch', 'Days to launch', 'Flag', 'Next step']) {
       expect(within(drill).getAllByText(h).length).toBeGreaterThan(0);
     }
     fireEvent.click(within(drill).getByRole('button', { name: 'Close' }));
@@ -187,7 +202,7 @@ describe('Product Development Plan dashboard', () => {
     expect(within(await screen.findByTestId('pdt-drill')).getByTestId('pdt-drill-count').textContent).toBe('1 product');
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('pdt-drill')).toBeNull());
-    fireEvent.click(screen.getByTestId('pdt-health-not-set'));
+    fireEvent.click(screen.getByTestId('pdt-note-healthNotSet'));
     expect(within(await screen.findByTestId('pdt-drill')).getByTestId('pdt-drill-count').textContent).toBe('2 products');
   });
 
@@ -233,13 +248,23 @@ describe('Product Development Plan dashboard', () => {
     await waitFor(() => expect(request).toHaveBeenCalledWith('/tracker/dashboard?familyIds=22', 'test'));
   });
 
-  it('a year opens its launched and planned products', async () => {
+  it('the launch heatmap: totals add up, a cell opens its products, overdue and the toggles', async () => {
     respond(DASH);
     render(<PdpPage section="dashboard" />);
-    fireEvent.click(await screen.findByRole('button', { name: 'bar 2023' }));
+    const heat = await screen.findByTestId('pdt-heatmap');
+    // heatmap total = launched + planned (not canceled) products of the filter
+    expect(screen.getByTestId('pdt-heatmap-total').textContent).toBe('3');
+    expect([...heat.querySelectorAll('tbody tr th')].map((x) => x.textContent)).toEqual(['2023', '2024', '2025', '2026', '2027', 'Total']);
+    expect(screen.getByTestId('heat-2026-Apr').querySelector('[class*="heatOverdue"]')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('heat-2023-May'));
     const drill = await screen.findByTestId('pdt-drill');
-    expect(within(drill).getByText('Launches in 2023')).toBeTruthy();
+    expect(within(drill).getByText('Launches · May 2023')).toBeTruthy();
     expect(within(drill).getByText('XtraCol One')).toBeTruthy();
+    fireEvent.click(within(drill).getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Launches shown' })).getByRole('button', { name: 'Planned' }));
+    expect(screen.getByTestId('pdt-heatmap-total').textContent).toBe('2');
+    fireEvent.click(within(screen.getByRole('group', { name: 'Columns' })).getByRole('button', { name: 'Quarter' }));
+    expect(screen.getByTestId('heat-2027-Q1')).toBeTruthy();
   });
 
   it('a row of the details table opens the product drawer: editable with entry rights, read-only without', { timeout: 15_000 }, async () => {

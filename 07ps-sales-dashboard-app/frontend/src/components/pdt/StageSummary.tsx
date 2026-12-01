@@ -15,7 +15,7 @@ import s from './Pdt.module.css';
  */
 export function StagePipeline({ tiles, totals, selected, onSelect }: {
   tiles: StageTile[];
-  totals: { total: number; inPipeline: number; inMarket: number };
+  totals: { total: number; inPipeline: number; inMarket: number; canceled?: number };
   selected: StageCode | null;
   onSelect: (stage: StageCode) => void;
 }) {
@@ -25,7 +25,7 @@ export function StagePipeline({ tiles, totals, selected, onSelect }: {
   return (
     <div data-testid="pdt-pipeline">
       <p className={s.summaryTotals} data-testid="pdt-stage-totals">
-        <b>{totals.total}</b> products · <b>{totals.inPipeline}</b> in progress · <b>{totals.inMarket}</b> in market
+        <b>{totals.total}</b> products · <b>{totals.inPipeline}</b> in progress · <b>{totals.inMarket}</b> in market{totals.canceled ? <> · <b>{totals.canceled}</b> canceled</> : null}
       </p>
       <div className={s.flow} role="list" aria-label="Pipeline stages">
         {tiles.map((t, i) => {
@@ -82,5 +82,6 @@ export function StagePipeline({ tiles, totals, selected, onSelect }: {
 export const stageToParam = (s: StageCode | null): string | null => (s ? s.toLowerCase().replace(/_/g, '-') : null);
 export function stageFromParam(v: string | null | undefined): StageCode | null {
   const code = (v ?? '').toUpperCase().replace(/-/g, '_');
-  return (['IDEA', 'RESEARCH', 'DEVELOPMENT', 'TESTING', 'LAUNCH_READY', 'LAUNCHED'] as const).find((c) => c === code) ?? null;
+  // stage codes come from the admin list: any code-shaped value (an unknown one selects nothing)
+  return /^[A-Z0-9_]{1,30}$/.test(code) ? code : null;
 }

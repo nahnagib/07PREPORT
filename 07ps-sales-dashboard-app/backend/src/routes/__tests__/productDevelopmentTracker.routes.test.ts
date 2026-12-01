@@ -157,7 +157,8 @@ describe('reading', () => {
   it('lets plan View read the dashboard and product details but not the entry lists', async () => {
     expect((await api('GET', '/dashboard?stages=IDEA,BOGUS&owners=Maya%20Chen&launchFrom=2026-11-01&launchTo=nope', 'viewer')).status).toBe(200);
     const f = calls.find((c) => c.fn === 'getDashboard')!.args[0] as Record<string, unknown>;
-    expect(f).toMatchObject({ stages: ['IDEA'], owners: ['Maya Chen'], launchFrom: '2026-11-01', launchTo: undefined });
+    // stage codes come from the admin list (2026-12-01): any code-shaped value is kept, an unknown one matches nothing
+    expect(f).toMatchObject({ stages: ['IDEA', 'BOGUS'], owners: ['Maya Chen'], launchFrom: '2026-11-01', launchTo: undefined });
     expect((await api('GET', '/products/p-001', 'viewer')).body).toEqual({ product: { code: 'P-001' } });
     expect((await api('GET', '/followup', 'viewer')).status).toBe(403);
     expect((await api('GET', '/blockers', 'viewer')).status).toBe(403);

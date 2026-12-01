@@ -105,7 +105,6 @@ export const SUB_PAGES: readonly { href: string; label: string }[] = [
   { href: '/process/kaizen-board/manage/new', label: 'New Kaizen Card' },
   { href: '/process/nps-followup/reasons', label: 'Reasons' },
   { href: '/product/product-development-plan/entry', label: 'Data entry & follow-up' },
-  { href: '/product/product-development-plan/gates', label: 'Gate overview' },
   { href: '/product/pim-contribution/brand', label: 'Brand Performance' },
   { href: '/admin/users/import', label: 'Excel Import' },
 ];

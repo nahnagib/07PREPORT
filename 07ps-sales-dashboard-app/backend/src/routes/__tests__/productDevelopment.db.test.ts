@@ -332,8 +332,6 @@ describe.skipIf(!RUN)('Product Development Plan on a real database', () => {
 
   it('on hold does not count toward the cap; resuming is checked like a G1 approval', async () => {
     ok(await api('POST', `/projects/${B}/hold`, 'tm', { reason: 'Raw material shortage' }));
-    const ov = ok(await api('GET', '/overview', 'tm'));
-    expect(ov.capacity).toMatchObject({ active: 0, onHold: 1 });
     // another project becomes active, then the cap is 1
     const C = await newProject('tm', { proposedProductName: 'PDP-TEST C product', proposedSubfamilyId: subfamilyId });
     ok(await api('POST', `/projects/${C}/submit`, 'tm', {}));
@@ -358,8 +356,6 @@ describe.skipIf(!RUN)('Product Development Plan on a real database', () => {
     ok(await api('POST', `/projects/${D}/lab-tests`, 'rnd', { trialNo: 1, testDate: '2026-11-14', propertyId: prop, target: 'x', result: 'y', passed: false }), 201);
     fails(await decide(D, 'rnd', 'RND'), 'decision.roleNotRequired');
     await q('UPDATE pdp_project SET submitted_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 73 HOUR) WHERE code = ?', [D]);
-    const alerts = ok(await api('GET', '/overview', 'tm')).alerts as any[];
-    expect(alerts.some((a) => a.kind === 'fast_track' && a.projectCode === D)).toBe(true);
     const E = await newProject('tm', { proposedProductName: 'PDP-TEST E product', proposedSubfamilyId: subfamilyId });
     ok(await api('POST', `/projects/${E}/submit`, 'tm', {}));
     fails(await api('POST', `/projects/${E}/lab-tests`, 'rnd', { trialNo: 1, testDate: '2026-11-14', propertyId: prop, target: 'x', result: 'y', passed: true }), 'work.tooEarly');
@@ -380,19 +376,6 @@ describe.skipIf(!RUN)('Product Development Plan on a real database', () => {
     await setSetting('freeze_from_mmdd', '');
     await setSetting('freeze_to_mmdd', '');
     ok(await api('DELETE', `/projects/${F}`, 'tm'));
-  });
-
-  it('the KPI tiles, funnel and alerts calculate from the entered data', async () => {
-    const ov = ok(await api('GET', '/overview', 'exco'));
-    const t = Object.fromEntries((ov.kpis as any[]).map((k) => [k.code, k]));
-    const aId = (await q<{ project_id: number }>('SELECT project_id FROM pdp_project WHERE code = ?', [A]))[0].project_id;
-    expect(t.NEW_PRODUCTS.projectIds).toContain(aId);
-    expect(t.CRITICAL_DOC_ERRORS.value).toBeGreaterThanOrEqual(1);
-    expect(t.CRITICAL_DOC_ERRORS.status).toBe('red');
-    expect(t.FIELD_TRIAL_SUCCESS.denominator).toBeGreaterThanOrEqual(1);
-    expect(t.CYCLE_TIME.value).not.toBeNull();
-    expect(ov.funnel.closed).toBeGreaterThanOrEqual(1);
-    expect((ov.alerts as any[]).some((a) => a.kind === 'late_product')).toBe(true); // the imported tree's past launch dates
   });
 
   it('launch tracking: post-launch sales of a product linked to Odoo, TIKA rows only, first 12 months', async () => {

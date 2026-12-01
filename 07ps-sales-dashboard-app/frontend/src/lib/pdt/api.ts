@@ -13,8 +13,13 @@ export const NOT_SET = 'NONE';
 /** The brand of a product whose Excel "Brand" cell is blank. */
 export const UNASSIGNED_BRAND = 'Unassigned';
 
-export type StageCode = 'IDEA' | 'RESEARCH' | 'DEVELOPMENT' | 'TESTING' | 'LAUNCH_READY' | 'LAUNCHED';
-export type HealthCode = 'ON_TRACK' | 'AT_RISK' | 'BLOCKED';
+/** Stage and status codes come from the admin lists (2026-12-01): the built-in ones plus any an admin adds. */
+export type StageCode = string;
+/** Status (was Health): ON_TRACK / AT_RISK (automatic), BLOCKED / CANCELED (manual) or an added manual one; LAUNCHED =
+ * a launched product (no status, "—"); NOT_SET = no start date or target launch. */
+export type HealthCode = string;
+export const STATUS_LAUNCHED = 'LAUNCHED';
+export const STATUS_NOT_SET = 'NOT_SET';
 export type PriorityCode = 'HIGH' | 'MEDIUM' | 'LOW';
 export type ProjectTypeCode = 'PLANNED' | 'UNPLANNED' | 'INNOVATION' | 'REFORMULATION';
 export type BlockerKind = 'BLOCKER' | 'DECISION';
@@ -23,13 +28,18 @@ export type FlagCode = 'OPEN_BLOCKER' | 'TARGET_PASSED' | 'HEALTH_NOT_SET' | 'LA
 
 export interface DropdownValue {
   value_id: number;
-  list_key: 'stage' | 'health' | 'priority' | 'family' | 'project_type';
+  list_key: 'stage' | 'status' | 'priority' | 'family' | 'brand';
   code: string | null;
   label: string;
   description: string | null;
   color: string;
   sort_order: number;
   is_active: number;
+  is_builtin?: number;
+  /** stage: the Launched stage (the last one). */
+  is_launch_stage?: number;
+  /** status: counts in "Need attention". */
+  counts_need_attention?: number;
   usage_count?: number;
 }
 
@@ -48,9 +58,12 @@ export interface Options {
   users: { user_id: number; display_name: string }[];
   owners: string[];
   subfamilies: { familyId: number | null; subfamily: string }[];
-  /** Brands in use ("Unassigned" last). */
+  /** Brands in use and in the Brands list ("Unassigned" last). */
   brands: string[];
   today: string;
+  /** The live stage codes in order (N of the status rule) and the Launched stage. */
+  stages?: string[];
+  launchStage?: string;
 }
 
 export interface Product {
@@ -65,14 +78,23 @@ export interface Product {
   ownerName: string | null;
   priority: PriorityCode | null;
   stage: StageCode;
+  launched?: boolean;
+  stageIndex?: number;
+  stageCount?: number;
+  /** The effective status: the manual override, else the automatic one (LAUNCHED / NOT_SET as above). */
   health: HealthCode | null;
+  autoStatus?: string;
+  /** Manual status set by an Admin / Data editor (null = automatic), with who, when and why. */
+  statusOverride?: string | null;
+  overrideBy?: string | null;
+  overrideAt?: string | null;
+  overrideReason?: string | null;
+  startDate?: string | null;
   readinessPct: number | null;
   targetLaunch: string | null;
   actualLaunch: string | null;
-  projectType: ProjectTypeCode | null;
   nextStep: string | null;
   nextStepDue: string | null;
-  healthReviewRequired: boolean;
   stageSince: string;
   lastUpdateAt: string | null;
   stale: boolean;
@@ -114,12 +136,22 @@ export interface Kpis {
   plannedPassed: number;
   onTrack: number;
   needAttention: number;
+  /** Need attention split. */
+  atRisk: number;
+  blocked: number;
+  canceled: number;
   upcomingLaunches: number;
+  /** Status not set (no start date or target launch). */
   healthNotSet: number;
+  startDateNotSet: number;
+  otherStatus: number;
   targetPassed: number;
 }
 
-export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'upcomingLaunches' | 'healthNotSet';
+export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'canceled' | 'upcomingLaunches' | 'healthNotSet' | 'startDateNotSet' | 'otherStatus';
+
+/** One month of the launch heatmap: launched (actual date), planned (target date, not canceled), planned overdue. */
+export interface HeatmapCell { month: number; launched: string[]; planned: string[]; overdue: string[] }
 
 export interface StageTile {
   stage: StageCode;
@@ -158,7 +190,10 @@ export interface Dashboard {
   matrix: { rows: MatrixRow[]; totals: Record<StageCode, number>; total: number };
   tracker: Product[];
   roadmap: { months: { month: string; products: { code: string; name: string; family: string | null; targetLaunch: string; health: HealthCode | null }[] }[]; outsideWindow: number; windowEnd: string };
-  byYear: { year: number; launched: number; planned: number }[];
+  heatmap: { years: { year: number; cells: HeatmapCell[] }[] };
+  needAttentionStatuses?: string[];
+  stageCount?: number;
+  launchStage?: string;
   blockers: BlockerRow[];
 }
 

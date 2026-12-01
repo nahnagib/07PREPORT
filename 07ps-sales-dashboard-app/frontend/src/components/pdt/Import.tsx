@@ -189,7 +189,6 @@ function PreviewView({ preview, lookup, onConfirm, onCancel, busy, canConfirm }:
       </div>
       <p className={s.muted} style={{ marginTop: 12 }}>
         Lists: {c.families.inFile} families ({c.families.new} new, {c.families.changed} description changes).
-        {preview.healthForced.length > 0 && ` ${preview.healthForced.length} product(s) will be set to Blocked because they have an open Blocker: ${preview.healthForced.join(', ')}.`}
       </p>
 
       {preview.errors.length > 0 && (

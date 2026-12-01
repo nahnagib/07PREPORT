@@ -1,3 +1,18 @@
+# Deploy notes: Product Development fixes (2026-12-01, "Development - FIX")
+
+1. Back up the database. Apply **0084_pdt_status_start_date.sql** (additive, idempotent; undo:
+   `data/warehouse/down/0084_pdt_status_start_date_down.sql`). Its last SELECT lists the products per old Health value;
+   Health = Blocked becomes a manual Blocked (local copy: 13 On Track renamed, 0 Blocked, 42 not set).
+2. Rebuild and restart **backend** and **frontend**. No ETL change.
+- Health is now Status: On Track / At Risk automatic (start date, target launch, stage: each stage an equal share of the
+  time; N = the active stages), Blocked / Canceled by hand (Admin / entry Edit), "Reset to automatic". Start Date added
+  (empty for existing products: Status "Not set" until it is filled). Computed on every read, no job.
+- Excel import: Status (or the old Health column), Start date optional; Project type ignored; "Launch ready" reads as
+  "Pre launch activities". Brands are checked against the Brands list (seeded from the brands in use).
+- Gate overview page and GET /product-development/overview removed. Launches by year replaced by the launch heatmap.
+
+---
+
 # Deploy notes: People roll-up rows + Salesperson filter scope (2026-12-01, "Sales people  - FIX")
 
 No migration (needs 0083, already listed). Rebuild and restart **backend** and **frontend**.

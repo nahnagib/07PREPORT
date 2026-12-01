@@ -10,10 +10,31 @@ import { BUSINESS_TIME_ZONE } from '../../measures/debtCollections';
  * shown (KPI "Health not set", flags) rather than refused.
  */
 
+/** The built-in stages (migration 0080; LAUNCH_READY is labelled "Pre launch activities" since 0084). Admins add,
+ * rename, reorder and deactivate stages (2026-12-01): the live list is pdt_dropdown_value 'stage' (StageConfig). */
 export const STAGES = ['IDEA', 'RESEARCH', 'DEVELOPMENT', 'TESTING', 'LAUNCH_READY', 'LAUNCHED'] as const;
-export type StageCode = (typeof STAGES)[number];
-export const HEALTHS = ['ON_TRACK', 'AT_RISK', 'BLOCKED'] as const;
-export type HealthCode = (typeof HEALTHS)[number];
+export type StageCode = string;
+/** The built-in statuses (0084; "Health" before): On Track / At Risk come from the automatic rule (autoStatus), Blocked
+ * and Canceled are set by hand only. Admins may add manual-only statuses (their own codes). */
+export const HEALTHS = ['ON_TRACK', 'AT_RISK', 'BLOCKED', 'CANCELED'] as const;
+export const BUILTIN_STATUSES = HEALTHS;
+export type HealthCode = string;
+export const AUTO_STATUSES = ['ON_TRACK', 'AT_RISK'] as const;
+export const CANCELED = 'CANCELED';
+/** A product's status when it has no automatic status: no start date or no target launch. */
+export const STATUS_NOT_SET = 'NOT_SET';
+/** A launched product has no risk status ("—"). */
+export const STATUS_LAUNCHED = 'LAUNCHED';
+
+/** The live stage list: active stages in order, the last one the Launched stage (is_launch_stage). */
+export interface StageConfig {
+  codes: string[];
+  launch: string;
+}
+export const DEFAULT_STAGE_CONFIG: StageConfig = { codes: [...STAGES], launch: 'LAUNCHED' };
+
+/** 1-based position of a stage (an inactive stage a product still sits in counts as the first stage). */
+export const stageIndexOf = (stage: string, cfg: StageConfig): number => Math.max(1, cfg.codes.indexOf(stage) + 1);
 export const PRIORITIES = ['HIGH', 'MEDIUM', 'LOW'] as const;
 export type PriorityCode = (typeof PRIORITIES)[number];
 export const PROJECT_TYPES = ['PLANNED', 'UNPLANNED', 'INNOVATION', 'REFORMULATION'] as const;
@@ -29,10 +50,10 @@ export const NOT_SET = 'NONE';
 /** Brand of a product whose Excel "Brand" cell is blank (or whose file has no Brand column). */
 export const UNASSIGNED_BRAND = 'Unassigned';
 
-/** Stages where readiness may be 100%. */
-export const FULL_READINESS_STAGES: readonly StageCode[] = ['LAUNCH_READY', 'LAUNCHED'];
-/** Stages that need a target launch date (an Idea may not have one yet; a launched product has its actual date). */
-export const TARGET_REQUIRED_STAGES: readonly StageCode[] = ['RESEARCH', 'DEVELOPMENT', 'TESTING', 'LAUNCH_READY'];
+/** Readiness may be 100% in the last two stages (Pre launch activities and Launched); a target launch date is needed in
+ * every stage but the first (an Idea may not have one yet) and the Launched stage (it has its actual date). */
+export const fullReadinessAllowed = (stage: string, cfg: StageConfig): boolean => stageIndexOf(stage, cfg) >= cfg.codes.length - 1;
+export const targetRequired = (stage: string, cfg: StageConfig): boolean => stage !== cfg.launch && stageIndexOf(stage, cfg) > 1;
 
 export interface Settings {
   staleDays: number;
@@ -85,7 +106,22 @@ export interface Product {
   ownerName: string | null;
   priority: PriorityCode | null;
   stage: StageCode;
+  /** In the Launched stage (StageConfig.launch). */
+  launched: boolean;
+  /** 1-based position of the stage, and the number of stages (N of the status rule). */
+  stageIndex: number;
+  stageCount: number;
+  /** The effective status (2026-12-01): the manual override, else the automatic one; STATUS_LAUNCHED for a launched
+   * product, STATUS_NOT_SET without a start date or target launch. */
   health: HealthCode | null;
+  /** The automatic status (autoStatus), whatever the override. */
+  autoStatus: string;
+  /** Manual status (Admin / Data editor), null = automatic. */
+  statusOverride: string | null;
+  overrideBy: string | null;
+  overrideAt: string | null;
+  overrideReason: string | null;
+  startDate: string | null;
   readinessPct: number | null;
   targetLaunch: string | null;
   actualLaunch: string | null;
@@ -160,7 +196,47 @@ export function isValidIsoDate(v: unknown): v is string {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** Not launched = every stage before Launched (the KPI "Active" is narrower: see portfolioBucket). */
-export const isActive = (p: Pick<Product, 'stage'>): boolean => p.stage !== 'LAUNCHED';
+export const isActive = (p: Pick<Product, 'launched'>): boolean => !p.launched;
+/** Canceled by hand: out of In Progress / Planned, the funnel's in-progress number and the launches. */
+export const isCanceled = (p: Pick<Product, 'health'>): boolean => p.health === CANCELED;
+/** Not launched and not canceled: the products still being developed. */
+export const isLive = (p: Pick<Product, 'launched' | 'health'>): boolean => isActive(p) && !isCanceled(p);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Status (2026-12-01): automatic On Track / At Risk from the start date, the target launch and the stage
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * The automatic status. N = the number of stages (read from the live list, never fixed). The planned duration start ->
+ * target launch is cut into N equal slices; the expected stage today = min(N, floor((today - start) / slice) + 1).
+ *   Launched stage                                   -> STATUS_LAUNCHED (no risk status)
+ *   no start date or no target launch                -> STATUS_NOT_SET
+ *   target launch passed (not launched)              -> AT_RISK
+ *   current stage >= expected stage                  -> ON_TRACK, else AT_RISK
+ * Before the start date the expected stage is the first. A target on or before the start: every stage is due at once.
+ */
+export function autoStatus(p: { startDate: string | null; targetLaunch: string | null; stageIndex: number; stageCount: number; launched: boolean }, today: string): string {
+  if (p.launched) return STATUS_LAUNCHED;
+  if (!p.startDate || !p.targetLaunch) return STATUS_NOT_SET;
+  if (p.targetLaunch < today) return 'AT_RISK';
+  return p.stageIndex >= expectedStageIndex(p.startDate, p.targetLaunch, p.stageCount, today) ? 'ON_TRACK' : 'AT_RISK';
+}
+
+/** The stage a product should at least be in today (1-based). */
+export function expectedStageIndex(startDate: string, targetLaunch: string, stageCount: number, today: string): number {
+  const n = Math.max(1, stageCount);
+  const duration = daysBetween(startDate, targetLaunch);
+  if (duration <= 0) return n;
+  const elapsed = daysBetween(startDate, today);
+  if (elapsed < 0) return 1;
+  return Math.min(n, Math.floor(elapsed / (duration / n)) + 1);
+}
+
+/** Override if set, else the automatic status; a launched product never shows a risk status. */
+export function effectiveStatus(auto: string, override: string | null, launched: boolean): string {
+  if (launched) return STATUS_LAUNCHED;
+  return override ?? auto;
+}
 
 /** Unresolved = Open or In progress; the dashboard's "open" items. */
 export const isUnresolved = (b: Pick<Blocker, 'status'>): boolean => b.status === 'OPEN' || b.status === 'IN_PROGRESS';
@@ -173,25 +249,20 @@ export function daysSinceUpdate(p: Pick<Product, 'lastUpdateAt' | 'createdOn'>, 
   return daysBetween(p.lastUpdateAt ?? p.createdOn, today);
 }
 
-/** Stale = an active product with no status update in the last `staleDays` days ("No update" marker). */
-export function isStale(p: Pick<Product, 'stage' | 'lastUpdateAt' | 'createdOn'>, today: string, staleDays: number): boolean {
-  return isActive(p) && daysSinceUpdate(p, today) >= staleDays;
+/** Stale = a live product with no status update in the last `staleDays` days ("No update" marker). */
+export function isStale(p: Pick<Product, 'launched' | 'health' | 'lastUpdateAt' | 'createdOn'>, today: string, staleDays: number): boolean {
+  return isLive(p) && daysSinceUpdate(p, today) >= staleDays;
 }
 
-/** An active product whose target launch is already past. */
-export const isTargetPassed = (p: Pick<Product, 'stage' | 'targetLaunch'>, today: string): boolean => isActive(p) && p.targetLaunch !== null && p.targetLaunch < today;
-
-/** Health a product must have given its unresolved blockers: Blocked while a Blocker (not a decision) is open. */
-export function forcedHealth(productBlockers: Pick<Blocker, 'kind' | 'status'>[]): HealthCode | null {
-  return productBlockers.some((b) => b.kind === 'BLOCKER' && isUnresolved(b)) ? 'BLOCKED' : null;
-}
+/** A live product whose target launch is already past. */
+export const isTargetPassed = (p: Pick<Product, 'launched' | 'health' | 'targetLaunch'>, today: string): boolean => isLive(p) && p.targetLaunch !== null && p.targetLaunch < today;
 
 export type FlagCode = 'OPEN_BLOCKER' | 'TARGET_PASSED' | 'HEALTH_NOT_SET' | 'LAUNCH_SOON_LOW_READINESS';
 
 export const FLAG_LABEL: Record<FlagCode, string> = {
   OPEN_BLOCKER: 'Open blocker',
   TARGET_PASSED: 'Target date passed',
-  HEALTH_NOT_SET: 'Health not set',
+  HEALTH_NOT_SET: 'Status not set',
   LAUNCH_SOON_LOW_READINESS: 'Launch soon, low readiness',
 };
 
@@ -200,10 +271,10 @@ export const FLAG_LABEL: Record<FlagCode, string> = {
  * Open blocker -> target date passed -> health not set -> launching within `launchSoonDays` below `launchSoonMinReadiness`.
  */
 export function productFlag(p: Product, openBlockerCount: number, today: string, s: Pick<Settings, 'launchSoonDays' | 'launchSoonMinReadiness'>): FlagCode | null {
-  if (!isActive(p)) return null;
+  if (!isLive(p)) return null;
   if (openBlockerCount > 0) return 'OPEN_BLOCKER';
   if (isTargetPassed(p, today)) return 'TARGET_PASSED';
-  if (p.health === null) return 'HEALTH_NOT_SET';
+  if (p.health === STATUS_NOT_SET) return 'HEALTH_NOT_SET';
   if (p.targetLaunch && daysBetween(today, p.targetLaunch) <= s.launchSoonDays && (p.readinessPct ?? 0) < s.launchSoonMinReadiness) return 'LAUNCH_SOON_LOW_READINESS';
   return null;
 }
@@ -218,21 +289,26 @@ export interface ProductProblem {
   message: string;
 }
 
-export function productProblems(p: { name: string; stage: StageCode; readinessPct: number | null; targetLaunch: string | null; actualLaunch: string | null }): ProductProblem[] {
+export function productProblems(p: { name: string; stage: StageCode; readinessPct: number | null; targetLaunch: string | null; actualLaunch: string | null; startDate?: string | null },
+  cfg: StageConfig = DEFAULT_STAGE_CONFIG, labels: Record<string, string> = {}): ProductProblem[] {
+  const label = (code: string) => labels[code] ?? code;
   const out: ProductProblem[] = [];
   if (!p.name.trim()) out.push({ code: 'product.nameRequired', field: 'name', message: 'Enter the product name.' });
   if (p.name.length > 150) out.push({ code: 'product.nameTooLong', field: 'name', message: 'The name can be at most 150 characters.' });
   if (p.readinessPct !== null) {
     if (!Number.isInteger(p.readinessPct) || p.readinessPct < 0 || p.readinessPct > 100) {
       out.push({ code: 'product.readinessRange', field: 'readinessPct', message: 'Readiness must be a whole number from 0 to 100.' });
-    } else if (p.readinessPct === 100 && !FULL_READINESS_STAGES.includes(p.stage)) {
-      out.push({ code: 'product.readinessFull', field: 'readinessPct', message: 'Readiness can be 100% only in Launch ready or Launched.' });
+    } else if (p.readinessPct === 100 && !fullReadinessAllowed(p.stage, cfg)) {
+      out.push({ code: 'product.readinessFull', field: 'readinessPct', message: `Readiness can be 100% only in ${cfg.codes.slice(-2).map(label).join(' or ')}.` });
     }
   }
-  if (TARGET_REQUIRED_STAGES.includes(p.stage) && !p.targetLaunch) {
-    out.push({ code: 'product.targetRequired', field: 'targetLaunch', message: 'Enter the target launch date (required from Research to Launch ready).' });
+  if (targetRequired(p.stage, cfg) && !p.targetLaunch) {
+    out.push({ code: 'product.targetRequired', field: 'targetLaunch', message: `Enter the target launch date (required from ${label(cfg.codes[1] ?? cfg.codes[0])} to ${label(cfg.codes[cfg.codes.length - 2] ?? cfg.launch)}).` });
   }
-  if (p.stage === 'LAUNCHED' && !p.actualLaunch) {
+  if (p.startDate && p.targetLaunch && p.startDate > p.targetLaunch) {
+    out.push({ code: 'product.startAfterTarget', field: 'startDate', message: 'The start date must be on or before the target launch date.' });
+  }
+  if (p.stage === cfg.launch && !p.actualLaunch) {
     out.push({ code: 'product.actualRequired', field: 'actualLaunch', message: 'Enter the actual launch date for a launched product.' });
   }
   return out;
@@ -248,7 +324,7 @@ export interface Filters {
   /** Brand names (UNASSIGNED_BRAND for a blank brand). */
   brands?: string[];
   stages: StageCode[];
-  /** Health codes and/or NOT_SET. */
+  /** Status codes (effective status) and/or NOT_SET; LAUNCHED = launched products. */
   health: string[];
   /** Owner names and/or NOT_SET. */
   owners: string[];
@@ -274,7 +350,7 @@ export function applyFilters(products: Product[], f: Filters): Product[] {
       (subs.length === 0 || (p.subfamily !== null && subs.includes(p.subfamily.toLowerCase()))) &&
       (brands.length === 0 || brands.includes(p.brand.toLowerCase())) &&
       (f.stages.length === 0 || f.stages.includes(p.stage)) &&
-      matches(f.health, p.health) &&
+      (f.health.length === 0 || f.health.includes(p.health === STATUS_NOT_SET ? NOT_SET : p.health ?? NOT_SET)) &&
       matches(owners, p.ownerName ? p.ownerName.toLowerCase() : null) &&
       matches(f.priorities, p.priority) &&
       // A date range keeps only products whose target launch falls inside it.
@@ -290,6 +366,15 @@ export function applyFilters(products: Product[], f: Filters): Product[] {
 
 export interface Kpis {
   total: number;
+  /** Canceled products (in Total only: "incl. N canceled"). */
+  canceled: number;
+  /** Need attention split: At Risk / Blocked / other manual statuses that count in Need attention. */
+  atRisk: number;
+  blocked: number;
+  /** Not launched, not canceled, no start date (the "Start date not set" note). */
+  startDateNotSet: number;
+  /** Live products with a manual status that is neither On Track nor a Need attention status. */
+  otherStatus: number;
   inMarket: number;
   active: number;
   planned: number;
@@ -305,7 +390,10 @@ export interface Kpis {
   targetPassed: number;
 }
 
-export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'upcomingLaunches' | 'healthNotSet';
+export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'canceled' | 'upcomingLaunches' | 'healthNotSet' | 'startDateNotSet' | 'otherStatus';
+
+/** Statuses that count in "Need attention" (pdt_dropdown_value.counts_need_attention): At Risk and Blocked by default. */
+export const DEFAULT_NEED_ATTENTION: readonly string[] = ['AT_RISK', 'BLOCKED'];
 
 /** Months ahead a target launch may be for the product to count as Active (otherwise it is Planned). */
 export const ACTIVE_WINDOW_MONTHS = 12;
@@ -313,7 +401,7 @@ export const ACTIVE_WINDOW_MONTHS = 12;
 /** A product's place in the portfolio: in market, Active (not launched, target in [today, today + 12 months]) or Planned. */
 export type PortfolioBucket = 'IN_MARKET' | 'ACTIVE' | 'PLANNED_NO_DATE' | 'PLANNED_BEYOND' | 'PLANNED_PASSED';
 
-export function portfolioBucket(p: Pick<Product, 'stage' | 'targetLaunch'>, today: string): PortfolioBucket {
+export function portfolioBucket(p: Pick<Product, 'launched' | 'targetLaunch'>, today: string): PortfolioBucket {
   if (!isActive(p)) return 'IN_MARKET';
   if (!p.targetLaunch) return 'PLANNED_NO_DATE';
   if (p.targetLaunch < today) return 'PLANNED_PASSED';
@@ -322,8 +410,8 @@ export function portfolioBucket(p: Pick<Product, 'stage' | 'targetLaunch'>, toda
 }
 
 /** Not launched, target launch from today to today + window days (both included): the KPI card and the roadmap. */
-export function isUpcomingLaunch(p: Pick<Product, 'stage' | 'targetLaunch'>, today: string, windowDays: number): boolean {
-  return isActive(p) && p.targetLaunch !== null && p.targetLaunch >= today && p.targetLaunch <= addDays(today, windowDays);
+export function isUpcomingLaunch(p: Pick<Product, 'launched' | 'health' | 'targetLaunch'>, today: string, windowDays: number): boolean {
+  return isLive(p) && p.targetLaunch !== null && p.targetLaunch >= today && p.targetLaunch <= addDays(today, windowDays);
 }
 
 /**
@@ -331,28 +419,42 @@ export function isUpcomingLaunch(p: Pick<Product, 'stage' | 'targetLaunch'>, tod
  * Row 2 is on the not-launched products (active + planned): on track, need attention (at risk or blocked), launches in
  * the next `upcomingWindowDays`; healthNotSet is the note under that row.
  */
-export function kpiSets(products: Product[], today: string, s: Pick<Settings, 'upcomingWindowDays'>): Record<KpiKey, string[]> {
+export function kpiSets(products: Product[], today: string, s: Pick<Settings, 'upcomingWindowDays'>,
+  needAttention: readonly string[] = DEFAULT_NEED_ATTENTION): Record<KpiKey, string[]> {
   const bucket = new Map(products.map((p) => [p.code, portfolioBucket(p, today)]));
   // eslint-disable-next-line no-unused-vars -- parameter name of a function type (the base rule misreads it)
   const codes = (f: (p: Product) => boolean) => products.filter(f).map((p) => p.code);
+  // Row 2 adds up: On Track + Need attention + Launched + Canceled + Not set (+ other manual statuses) = Total.
+  const live = (p: Product) => isLive(p) && p.health !== STATUS_NOT_SET;
   return {
     total: codes(() => true),
     inMarket: codes((p) => bucket.get(p.code) === 'IN_MARKET'),
-    active: codes((p) => bucket.get(p.code) === 'ACTIVE'),
-    planned: codes((p) => bucket.get(p.code)!.startsWith('PLANNED')),
-    onTrack: codes((p) => isActive(p) && p.health === 'ON_TRACK'),
-    needAttention: codes((p) => isActive(p) && (p.health === 'AT_RISK' || p.health === 'BLOCKED')),
+    // canceled products leave In Progress / Planned (they stay in Total)
+    active: codes((p) => !isCanceled(p) && bucket.get(p.code) === 'ACTIVE'),
+    planned: codes((p) => !isCanceled(p) && bucket.get(p.code)!.startsWith('PLANNED')),
+    onTrack: codes((p) => live(p) && p.health === 'ON_TRACK'),
+    needAttention: codes((p) => live(p) && needAttention.includes(p.health ?? '')),
+    canceled: codes((p) => isActive(p) && isCanceled(p)),
     upcomingLaunches: codes((p) => isUpcomingLaunch(p, today, s.upcomingWindowDays)),
-    healthNotSet: codes((p) => isActive(p) && p.health === null),
+    healthNotSet: codes((p) => isLive(p) && p.health === STATUS_NOT_SET),
+    startDateNotSet: codes((p) => isLive(p) && !p.startDate),
+    otherStatus: codes((p) => live(p) && p.health !== 'ON_TRACK' && !needAttention.includes(p.health ?? '')),
   };
 }
 
-export function computeKpis(products: Product[], today: string, s: Pick<Settings, 'upcomingWindowDays'>): Kpis {
-  const sets = kpiSets(products, today, s);
-  const buckets = products.map((p) => portfolioBucket(p, today));
+export function computeKpis(products: Product[], today: string, s: Pick<Settings, 'upcomingWindowDays'>,
+  needAttention: readonly string[] = DEFAULT_NEED_ATTENTION): Kpis {
+  const sets = kpiSets(products, today, s, needAttention);
+  const buckets = products.filter((p) => !isCanceled(p)).map((p) => portfolioBucket(p, today));
   const n = (b: PortfolioBucket) => buckets.filter((x) => x === b).length;
+  const inNeed = products.filter((p) => sets.needAttention.includes(p.code));
   return {
     total: sets.total.length,
+    canceled: sets.canceled.length,
+    atRisk: inNeed.filter((p) => p.health === 'AT_RISK').length,
+    blocked: inNeed.filter((p) => p.health === 'BLOCKED').length,
+    startDateNotSet: sets.startDateNotSet.length,
+    otherStatus: sets.otherStatus.length,
     inMarket: sets.inMarket.length,
     active: sets.active.length,
     planned: sets.planned.length,
@@ -374,21 +476,21 @@ export interface FamilyStageRow {
   total: number;
 }
 
-const zeroCounts = (): Record<StageCode, number> => Object.fromEntries(STAGES.map((s) => [s, 0])) as Record<StageCode, number>;
+const zeroCounts = (stages: readonly string[]): Record<StageCode, number> => Object.fromEntries(stages.map((s) => [s, 0]));
 
 /** "Where we stand": families (in list order, then any other family a product uses) x stages, with totals. */
-export function familyStageMatrix(products: Product[], families: { familyId: number; family: string }[]): { rows: FamilyStageRow[]; totals: Record<StageCode, number>; total: number } {
+export function familyStageMatrix(products: Product[], families: { familyId: number; family: string }[], stages: readonly string[] = STAGES): { rows: FamilyStageRow[]; totals: Record<StageCode, number>; total: number } {
   const rows = new Map<string, FamilyStageRow>();
-  for (const f of families) rows.set(String(f.familyId), { familyId: f.familyId, family: f.family, counts: zeroCounts(), total: 0 });
+  for (const f of families) rows.set(String(f.familyId), { familyId: f.familyId, family: f.family, counts: zeroCounts(stages), total: 0 });
   for (const p of products) {
     const key = p.familyId === null ? 'none' : String(p.familyId);
-    if (!rows.has(key)) rows.set(key, { familyId: p.familyId, family: p.family ?? 'Family not set', counts: zeroCounts(), total: 0 });
+    if (!rows.has(key)) rows.set(key, { familyId: p.familyId, family: p.family ?? 'Family not set', counts: zeroCounts(stages), total: 0 });
     const r = rows.get(key)!;
-    r.counts[p.stage] += 1;
+    r.counts[p.stage] = (r.counts[p.stage] ?? 0) + 1;
     r.total += 1;
   }
-  const totals = zeroCounts();
-  for (const r of rows.values()) for (const st of STAGES) totals[st] += r.counts[st];
+  const totals = zeroCounts(stages);
+  for (const r of rows.values()) for (const st of stages) totals[st] += r.counts[st] ?? 0;
   return { rows: [...rows.values()], totals, total: products.length };
 }
 
@@ -410,11 +512,13 @@ export interface StageSummary {
  * The landing page's stage tiles: one per stage, in pipeline order, for the products given (the dashboard passes the
  * filtered set WITHOUT its stage filter, so every tile stays visible while one stage is open).
  */
-export function stageSummary(products: Product[], today: string): StageSummary[] {
-  return STAGES.map((stage) => {
-    const ps = products.filter((p) => p.stage === stage);
+export function stageSummary(products: Product[], today: string, cfg: StageConfig = DEFAULT_STAGE_CONFIG): StageSummary[] {
+  // canceled products are not "in progress": they leave the stage tiles (they stay in Total)
+  const live = products.filter((p) => !isCanceled(p));
+  return cfg.codes.map((stage) => {
+    const ps = live.filter((p) => p.stage === stage);
     const ready = ps.map((p) => p.readinessPct).filter((r): r is number => r !== null);
-    const targets = stage === 'LAUNCHED' ? [] : ps.map((p) => p.targetLaunch).filter((t): t is string => t !== null).sort();
+    const targets = stage === cfg.launch ? [] : ps.map((p) => p.targetLaunch).filter((t): t is string => t !== null).sort();
     return {
       stage,
       count: ps.length,
@@ -422,7 +526,7 @@ export function stageSummary(products: Product[], today: string): StageSummary[]
         onTrack: ps.filter((p) => p.health === 'ON_TRACK').length,
         atRisk: ps.filter((p) => p.health === 'AT_RISK').length,
         blocked: ps.filter((p) => p.health === 'BLOCKED').length,
-        notSet: ps.filter((p) => p.health === null).length,
+        notSet: ps.filter((p) => p.health === STATUS_NOT_SET).length,
       },
       avgReadiness: ready.length ? Math.round(ready.reduce((a, b) => a + b, 0) / ready.length) : null,
       nextTarget: targets[0] ?? null,
@@ -433,6 +537,47 @@ export function stageSummary(products: Product[], today: string): StageSummary[]
   });
 }
 
+export interface HeatmapCell {
+  /** 1-12 */
+  month: number;
+  launched: string[];
+  planned: string[];
+  /** Planned with the target date already passed (not launched). */
+  overdue: string[];
+}
+
+/**
+ * The launch heatmap (2026-12-01, replaces "Launches by year"): one row per year from 2023 (or the first launch) to the
+ * last planned year, one cell per month. Launched = actual launch date of a launched product; Planned = target launch of
+ * a live product (not launched, not canceled); overdue = planned with the target already passed. Canceled products are
+ * never in it. Total = launched + planned products of the filter that have a date.
+ */
+export function launchHeatmap(products: Product[], today: string, minYear = 2023): { years: { year: number; cells: HeatmapCell[] }[] } {
+  const byYear = new Map<number, HeatmapCell[]>();
+  const cell = (iso: string) => {
+    const y = Number(iso.slice(0, 4));
+    if (!byYear.has(y)) byYear.set(y, Array.from({ length: 12 }, (_, i) => ({ month: i + 1, launched: [], planned: [], overdue: [] })));
+    return byYear.get(y)![Number(iso.slice(5, 7)) - 1];
+  };
+  for (const p of products) {
+    if (isCanceled(p)) continue;
+    if (!isActive(p) && p.actualLaunch) cell(p.actualLaunch).launched.push(p.code);
+    else if (isActive(p) && p.targetLaunch) {
+      const c = cell(p.targetLaunch);
+      c.planned.push(p.code);
+      if (p.targetLaunch < today) c.overdue.push(p.code);
+    }
+  }
+  if (!byYear.size) return { years: [] };
+  const lo = Math.min(minYear, ...byYear.keys());
+  const hi = Math.max(...byYear.keys(), Number(today.slice(0, 4)));
+  const years: { year: number; cells: HeatmapCell[] }[] = [];
+  for (let y = lo; y <= hi; y += 1) {
+    years.push({ year: y, cells: byYear.get(y) ?? Array.from({ length: 12 }, (_, i) => ({ month: i + 1, launched: [], planned: [], overdue: [] })) });
+  }
+  return { years };
+}
+
 /** Launched (actual launch year) vs planned (target year, not launched yet) per year; covers at least 2023-2028. */
 export function launchesByYear(products: Product[], minYear = 2023, maxYear = 2028): { year: number; launched: number; planned: number }[] {
   const years = new Map<number, { launched: number; planned: number }>();
@@ -441,6 +586,7 @@ export function launchesByYear(products: Product[], minYear = 2023, maxYear = 20
     years.get(y)![k] += 1;
   };
   for (const p of products) {
+    if (isCanceled(p)) continue;
     if (!isActive(p) && p.actualLaunch) bump(Number(p.actualLaunch.slice(0, 4)), 'launched');
     else if (isActive(p) && p.targetLaunch) bump(Number(p.targetLaunch.slice(0, 4)), 'planned');
   }
@@ -467,7 +613,7 @@ export function buildRoadmap(products: Product[], today: string, windowDays: num
   for (let k = today.slice(0, 7); k <= windowEnd.slice(0, 7); k = addMonths(`${k}-01`, 1).slice(0, 7)) keys.push(k);
   const byMonth = new Map<string, Product[]>(keys.map((k) => [k, []]));
   let outsideWindow = 0;
-  for (const p of products.filter(isActive)) {
+  for (const p of products.filter(isLive)) {
     if (!p.targetLaunch) continue;
     if (isUpcomingLaunch(p, today, windowDays)) byMonth.get(p.targetLaunch.slice(0, 7))!.push(p);
     else outsideWindow += 1;

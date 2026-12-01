@@ -107,3 +107,22 @@ describe('Product pages "?" and "i"', () => {
     }
   });
 });
+
+describe('Product Development Plan "?" and "i" (2026-12-01)', () => {
+  const ids = Object.keys(VISUAL_HELP).filter((id) => id.startsWith('productDevelopment.')) as VisualHelpId[];
+  it('the page "?", every card, the funnel, the heatmap, the Status filter and field have a one or two line definition', () => {
+    for (const id of ['page', 'total', 'inMarket', 'active', 'planned', 'onTrack', 'needAttention', 'canceled', 'upcoming', 'funnel', 'heatmap', 'statusFilter', 'statusField']) {
+      expect(ids, id).toContain(`productDevelopment.${id}`);
+    }
+    for (const id of ids) expect(vh(id).help!.definition.length, id).toBeLessThanOrEqual(200);
+    expect(vh('productDevelopment.statusField').help!.definition).toMatch(/^Calculated from start date, target launch and stage\. Each stage gets an equal share of the time\. Behind schedule = At Risk\. Admin \/ Data editor can override\.$/);
+  });
+  it('every entry is used by the Product Development components', () => {
+    const used = new Set<string>();
+    const dir = path.join(__dirname, '..', '..', 'components', 'pdt');
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.tsx'))) {
+      for (const m of readFileSync(path.join(dir, f), 'utf8').matchAll(/['"](productDevelopment\.[A-Za-z]+)['"]/g)) used.add(m[1]);
+    }
+    expect([...used].sort()).toEqual([...ids].sort());
+  });
+});

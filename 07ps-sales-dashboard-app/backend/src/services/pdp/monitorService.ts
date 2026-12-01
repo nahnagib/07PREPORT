@@ -2,17 +2,14 @@ import { DateTime } from 'luxon';
 import { pool } from '../../db/pool';
 import { PdpError, notFound } from './errors';
 import { exec, inTransaction, isoDate, isoDateTime, one, rows } from './db';
-import {
-  applicableSignoffs, computeKpis, fastTrackOverdue, inFreeze, missingRoles, projectMix, quarterOf, quarterRange,
-  type Classification, type DecisionRow, type Gate, type ProjectState,
-} from './rules';
-import { approverWarnings, assertDropdown, getSettings, listGateRules, listKpiTargets, listRoadmapYears } from './configService';
-import { assertTikaCustomer, getProductRow, getTree, listProducts } from './treeService';
+import { quarterOf } from './rules';
+import { assertDropdown, listRoadmapYears } from './configService';
+import { assertTikaCustomer, getProductRow, getTree } from './treeService';
 import { odooConfiguredBaseUrl, odooFormUrl } from '../../lib/odooLinks';
-import { bool, businessDate, date, id, int, oneOf, optId, text, today } from './validate';
+import { bool, date, id, int, oneOf, optId, text, today } from './validate';
 
 /**
- * Monitoring: the overview (KPI tiles, capacity, funnel, alerts, portfolio), the roadmap, launch tracking with
+ * Monitoring: the roadmap, launch tracking with
  * post-launch TIKA sales, and customer feedback with its follow-up. TIKA rows only, everywhere.
  */
 
@@ -21,119 +18,6 @@ export function customerUrl(ck: number, customerKey: unknown): string | null {
   return odooFormUrl(odooConfiguredBaseUrl(), 'res.partner', customerKey === null || customerKey === undefined ? null : Number(customerKey), ck);
 }
 
-// ---------------------------------------------------------------------------- overview
-
-export async function getOverview(ck: number, quarter: string | undefined, viewer: { userId: number; roles: string[] }) {
-  const now = today();
-  const q = quarter || quarterOf(now);
-  const { from, to } = quarterRange(q);
-  const settings = await getSettings(ck);
-
-  const [targets, launchRows, trialRows, labRows, errRows, projects, decisions, rules, warnings, products, families] = await Promise.all([
-    listKpiTargets(ck),
-    rows<Record<string, unknown>>(pool, `SELECT project_id, classification, launched_at, submitted_at, target_launch_date FROM pdp_project
-                                          WHERE company_key = ? AND deleted_at IS NULL AND launched_at IS NOT NULL`, [ck]),
-    rows<Record<string, unknown>>(pool, `SELECT t.project_id, t.trial_date, t.passed FROM pdp_field_trial t JOIN pdp_project p ON p.project_id = t.project_id
-                                          WHERE t.company_key = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL`, [ck]),
-    rows<Record<string, unknown>>(pool, `SELECT t.project_id, t.trial_no, t.test_date, t.passed FROM pdp_lab_test t JOIN pdp_project p ON p.project_id = t.project_id
-                                          WHERE t.company_key = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL`, [ck]),
-    rows<Record<string, unknown>>(pool, `SELECT e.project_id, e.severity, e.found_date FROM pdp_documentation_error e JOIN pdp_project p ON p.project_id = e.project_id
-                                          WHERE e.company_key = ? AND e.deleted_at IS NULL AND p.deleted_at IS NULL`, [ck]),
-    rows<Record<string, unknown>>(pool,
-      `SELECT p.project_id, p.code, p.title, p.classification, p.state, p.current_gate, p.gate_round, p.fast_track, p.submitted_at, p.target_launch_date,
-              (SELECT COUNT(*) FROM pdp_checklist_template t LEFT JOIN pdp_project_checklist c ON c.template_id = t.template_id AND c.project_id = p.project_id
-                WHERE t.company_key = p.company_key AND t.gate = 'G1' AND t.required = 1 AND t.is_active = 1 AND (c.item_id IS NULL OR c.status <> 'done')) AS feas_open
-         FROM pdp_project p WHERE p.company_key = ? AND p.deleted_at IS NULL`, [ck]),
-    rows<Record<string, unknown>>(pool, `SELECT d.project_id, d.gate, d.gate_round, d.decision, d.approver_role_code, d.approver_user_id FROM pdp_gate_decision d
-                                          JOIN pdp_project p ON p.project_id = d.project_id AND d.gate = p.current_gate AND d.gate_round = p.gate_round
-                                         WHERE d.company_key = ?`, [ck]),
-    listGateRules(ck),
-    approverWarnings(ck),
-    listProducts(ck),
-    rows<{ family_id: number; name: string; subfamily_id: number }>(pool,
-      `SELECT f.family_id, f.name, s.subfamily_id FROM pdp_product_family f JOIN pdp_product_subfamily s ON s.family_id = f.family_id
-        WHERE f.company_key = ? AND f.deleted_at IS NULL AND s.deleted_at IS NULL ORDER BY f.sort_order, f.name`, [ck]),
-  ]);
-
-  const kpis = computeKpis({
-    launches: launchRows.map((l) => ({
-      projectId: Number(l.project_id), classification: l.classification as Classification, launchedAt: businessDate(new Date(isoDateTime(l.launched_at) as string)),
-      submittedAt: l.submitted_at ? businessDate(new Date(isoDateTime(l.submitted_at) as string)) : null, targetLaunchDate: isoDate(l.target_launch_date),
-    })),
-    fieldTrials: trialRows.map((t) => ({ projectId: Number(t.project_id), date: isoDate(t.trial_date) as string, passed: Boolean(t.passed) })),
-    labTests: labRows.map((t) => ({ projectId: Number(t.project_id), trialNo: Number(t.trial_no), date: isoDate(t.test_date) as string, passed: Boolean(t.passed) })),
-    docErrors: errRows.map((e) => ({ projectId: Number(e.project_id), severity: e.severity as 'critical' | 'minor', foundDate: isoDate(e.found_date) as string })),
-  }, targets, from, to);
-
-  const active = projects.filter((p) => p.state === 'active');
-  const onHold = projects.filter((p) => p.state === 'on_hold');
-  const capacity = {
-    active: active.length, onHold: onHold.length, max: settings.max_concurrent_projects,
-    mix: projectMix(active.map((p) => p.classification as Classification), { planned: settings.mix_target_planned, unplanned: settings.mix_target_unplanned, innovation: settings.mix_target_innovation }),
-    freezeActive: inFreeze(now, settings.freeze_from_mmdd, settings.freeze_to_mmdd),
-    freeze: { from: settings.freeze_from_mmdd, to: settings.freeze_to_mmdd },
-  };
-
-  const funnelStates: Record<string, number> = { G0: 0, G1: 0, G2: 0, G3: 0, G4: 0, G5: 0, launched: 0, closed: 0 };
-  for (const p of projects) {
-    if (p.state === 'launched') funnelStates.launched += 1;
-    else if (p.state === 'closed') funnelStates.closed += 1;
-    else if (p.state !== 'rejected') funnelStates[String(p.current_gate)] += 1;
-  }
-
-  // Alerts
-  const nowDate = new Date();
-  const alerts: { kind: string; message: string; projectCode?: string; productId?: number }[] = [];
-  for (const g of warnings) alerts.push({ kind: 'no_approver', message: `No approver assigned for ${g}` });
-  for (const p of projects) {
-    const st = p.state as ProjectState;
-    if (fastTrackOverdue({ fastTrack: Boolean(p.fast_track), submittedAt: isoDateTime(p.submitted_at), currentGate: p.current_gate as Gate, state: st }, Number(p.feas_open) === 0, settings.fast_track_feasibility_hours, nowDate)) {
-      alerts.push({ kind: 'fast_track', message: `${p.code}: fast-track feasibility not done within ${settings.fast_track_feasibility_hours} h`, projectCode: String(p.code) });
-    }
-    const target = isoDate(p.target_launch_date);
-    if (target && target < now && ['draft', 'submitted', 'active', 'on_hold'].includes(st)) {
-      alerts.push({ kind: 'late_project', message: `${p.code}: past its target launch date (${target})`, projectCode: String(p.code) });
-    }
-    if (['submitted', 'active'].includes(st) && p.current_gate !== 'G0') {
-      const round = toRows(decisions.filter((d) => Number(d.project_id) === Number(p.project_id)));
-      // A sign-off still missing one of the viewer's roles (once they approve as that role it is no longer missing).
-      const waiting = applicableSignoffs(rules, p.current_gate as Gate, p.classification as Classification)
-        .some((s) => missingRoles(s, round).some((r) => viewer.roles.includes(r)));
-      if (waiting) alerts.push({ kind: 'my_approval', message: `${p.code}: ${p.current_gate} waits for your decision`, projectCode: String(p.code) });
-    }
-  }
-  for (const pr of products) {
-    if (pr.status === 'under_development' && pr.planned_launch_date && pr.planned_launch_date < now) {
-      alerts.push({ kind: 'late_product', message: `${pr.name}: planned launch ${pr.planned_launch_date} has passed${pr.launch_date_flexible ? ' (as market needs)' : ''}`, productId: pr.product_id });
-    }
-  }
-
-  const familyOfSub = new Map(families.map((f) => [f.subfamily_id, f]));
-  const byFamily = new Map<string, Record<string, number>>();
-  for (const pr of products) {
-    const f = familyOfSub.get(pr.subfamily_id);
-    const key = f?.name ?? '—';
-    const row = byFamily.get(key) ?? { in_market: 0, planned: 0, under_development: 0, discontinued: 0 };
-    row[pr.status] += 1;
-    byFamily.set(key, row);
-  }
-
-  return {
-    quarter: q, from, to,
-    kpis,
-    capacity,
-    funnel: funnelStates,
-    alerts,
-    portfolio: {
-      byStatus: ['in_market', 'planned', 'under_development', 'discontinued'].map((s) => ({ status: s, count: products.filter((p) => p.status === s).length })),
-      byFamily: [...byFamily.entries()].map(([family, counts]) => ({ family, ...counts })),
-    },
-  };
-}
-
-function toRows(ds: Record<string, unknown>[]): DecisionRow[] {
-  return ds.map((d) => ({ gate: String(d.gate), round: Number(d.gate_round), decision: d.decision as DecisionRow['decision'], roleCode: String(d.approver_role_code), userId: d.approver_user_id === null ? null : Number(d.approver_user_id) }));
-}
 
 // ---------------------------------------------------------------------------- roadmap
 

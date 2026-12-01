@@ -128,7 +128,7 @@ function ProductsTab({ options, lookup, revision, refresh, open }: TabProps) {
           <div className={s.tableWrap}>
             <table className={s.table}>
               <thead>
-                <tr><th>Product</th><th>Family</th><th>Stage</th><th>Owner</th><th>Priority</th><th>Health</th><th>Readiness</th><th>Target launch</th><th>Last update</th></tr>
+                <tr><th>Product</th><th>Family</th><th>Stage</th><th>Owner</th><th>Priority</th><th>Status</th><th>Readiness</th><th>Start date</th><th>Target launch</th><th>Last update</th></tr>
               </thead>
               <tbody>
                 {list.data.rows.map((p) => (
@@ -138,8 +138,9 @@ function ProductsTab({ options, lookup, revision, refresh, open }: TabProps) {
                     <td><StageChip code={p.stage} lookup={lookup} /></td>
                     <td>{p.ownerName ?? <span className={s.muted}>—</span>}</td>
                     <td><PriorityText code={p.priority} lookup={lookup} /></td>
-                    <td><HealthChip code={p.health} lookup={lookup} />{p.healthReviewRequired && <span className={s.sub}>Health to confirm</span>}</td>
+                    <td><HealthChip code={p.health} lookup={lookup} product={p} /></td>
                     <td><Readiness pct={p.readinessPct} /></td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDay(p.startDate) || '—'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{fmtDay(p.targetLaunch) || '—'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{fmtDay(p.lastUpdateAt) || '—'}{p.stale && <span className={s.stale} style={{ display: 'block' }}>No update</span>}</td>
                   </tr>
@@ -169,7 +170,7 @@ function UpdatesTab({ options, lookup, revision, open }: TabProps) {
         <div>
           <h2 className={s.cardTitle}>Weekly status updates</h2>
           <p className={s.cardSub}>
-            One update per product: health, readiness, progress and the next step. Posting it updates the dashboard. Products with no update in {options.settings.staleDays} days show &quot;No update&quot;.
+            One update per product: readiness, progress and the next step. Posting it updates the dashboard. Products with no update in {options.settings.staleDays} days show &quot;No update&quot;.
           </p>
         </div>
         <div style={{ width: 240 }}>
@@ -182,13 +183,13 @@ function UpdatesTab({ options, lookup, revision, open }: TabProps) {
       {rows.length > 0 && (
         <div className={s.tableWrap}>
           <table className={s.table}>
-            <thead><tr><th>Product</th><th>Owner</th><th>Health</th><th>Readiness</th><th>Last update</th><th /></tr></thead>
+            <thead><tr><th>Product</th><th>Owner</th><th>Status</th><th>Readiness</th><th>Last update</th><th /></tr></thead>
             <tbody>
               {rows.map((p) => (
                 <tr key={p.code}>
                   <td><button type="button" className={s.linkBtn} onClick={() => open({ code: p.code })}>{p.name}</button><span className={s.sub}>{p.code} · {lookup.label('stage', p.stage)}</span></td>
                   <td>{p.ownerName ?? <span className={s.muted}>—</span>}</td>
-                  <td><HealthChip code={p.health} lookup={lookup} /></td>
+                  <td><HealthChip code={p.health} lookup={lookup} product={p} /></td>
                   <td><Readiness pct={p.readinessPct} /></td>
                   <td style={{ whiteSpace: 'nowrap' }}>{fmtDay(p.lastUpdateAt) || 'Never'}{p.stale && <span className={s.stale} style={{ display: 'block' }}>No update</span>}</td>
                   <td style={{ textAlign: 'end' }}>{canCreate(ENTRY) && <Button variant="secondary" onClick={() => open({ code: p.code, start: 'update' })}>Post update</Button>}</td>
@@ -223,7 +224,7 @@ function BlockersTab({ options, revision, refresh, open }: TabProps) {
       <div className={s.cardHead}>
         <div>
           <h2 className={s.cardTitle}>Blockers &amp; decisions</h2>
-          <p className={s.cardSub}>An open Blocker sets its product to Blocked. Resolving needs a note; when the last Blocker closes, the owner sets the new health.</p>
+          <p className={s.cardSub}>Resolving needs a note. A blocker does not change the product&apos;s status: Blocked is set by hand (Admin / Data editor) in the product panel.</p>
         </div>
         {canCreate(ENTRY) && !adding && <Button onClick={() => setAdding(true)} disabled={choices.length === 0}>Add blocker / decision</Button>}
       </div>
@@ -245,7 +246,7 @@ function BlockersTab({ options, revision, refresh, open }: TabProps) {
             products={choices}
             onSaved={(r) => {
               setAdding(false);
-              setNotice(r.healthForced ? `${r.blocker.productCode ?? 'The product'} is now Blocked: it has an open Blocker.` : 'Added.');
+              setNotice('Added.');
               refresh();
             }}
             onCancel={() => setAdding(false)}

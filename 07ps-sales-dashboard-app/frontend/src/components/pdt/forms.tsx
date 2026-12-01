@@ -1,16 +1,17 @@
 'use client';
 import React, { useState } from 'react';
-import { Button } from '@07ps/ui';
+import { Button, VisualInfoIcons } from '@07ps/ui';
 import { useAuth } from '../../lib/AuthProvider';
 import { apiFieldError } from '../../lib/pdp/hooks';
 import { trackerCall, type BlockerRow, type HealthNotice, type Options, type Product, type ProductDetail, type StageCode, type StatusUpdateRow } from '../../lib/pdt/api';
-import { FieldError, type Lookup } from './common';
+import { FieldError, HealthChip, type Lookup } from './common';
+import { vh } from '../../lib/visualHelp';
 import s from './Pdt.module.css';
 
 type FieldErr = { field?: string; message: string } | null;
 
 /** One labelled form control with its error line. */
-function Field({ label, field, error, full, children, hint }: { label: string; field: string; error: FieldErr; full?: boolean; children: React.ReactNode; hint?: string }) {
+function Field({ label, field, error, full, children, hint }: { label: React.ReactNode; field: string; error: FieldErr; full?: boolean; children: React.ReactNode; hint?: string }) {
   return (
     <div className={full ? s.full : undefined}>
       <label className={s.fieldLabel} htmlFor={`pdt-${field}`}>
@@ -77,7 +78,7 @@ function GeneralError({ error, fields }: { error: FieldErr; fields: string[] }) 
 // Product (create / edit)
 // ---------------------------------------------------------------------------------------------------------------------
 
-const PRODUCT_FIELDS = ['name', 'familyId', 'subfamily', 'owner', 'priority', 'stage', 'health', 'readinessPct', 'targetLaunch', 'actualLaunch', 'projectType', 'nextStep', 'nextStepDue', 'description', 'comment', 'notes'];
+const PRODUCT_FIELDS = ['name', 'familyId', 'subfamily', 'brand', 'owner', 'priority', 'stage', 'readinessPct', 'startDate', 'targetLaunch', 'actualLaunch', 'nextStep', 'nextStepDue', 'description', 'comment', 'notes'];
 
 /** Blank = "not set" for the optional lists (health, priority, project type), as in the Excel file. */
 const NOT_SET_OPTION = <option value="">Not set</option>;
@@ -91,12 +92,12 @@ export function ProductForm({ options, lookup, detail, onSaved, onCancel }: { op
     subfamily: p?.subfamily ?? '',
     owner: p?.ownerName ?? '',
     priority: p?.priority ?? '',
-    stage: (p?.stage ?? 'IDEA') as StageCode,
-    health: p?.health ?? '',
+    stage: (p?.stage ?? lookup.stages[0]?.code ?? 'IDEA') as StageCode,
+    brand: p?.brand ?? '',
     readinessPct: p?.readinessPct === null || p?.readinessPct === undefined ? '' : String(p.readinessPct),
+    startDate: p?.startDate ?? '',
     targetLaunch: p?.targetLaunch ?? '',
     actualLaunch: p?.actualLaunch ?? '',
-    projectType: p?.projectType ?? 'PLANNED',
     nextStep: p?.nextStep ?? '',
     nextStepDue: p?.nextStepDue ?? '',
     description: p?.description ?? '',
@@ -104,16 +105,14 @@ export function ProductForm({ options, lookup, detail, onSaved, onCancel }: { op
     notes: p?.notes ?? '',
   });
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setV({ ...v, [k]: e.target.value });
-  const blockedByBlocker = Boolean(p && p.health === 'BLOCKED' && detail?.blockers.some((b) => b.kind === 'BLOCKER' && (b.status === 'OPEN' || b.status === 'IN_PROGRESS')));
   const subfamilies = [...new Set(options.subfamilies.filter((x) => !v.familyId || String(x.familyId) === v.familyId).map((x) => x.subfamily))].sort();
   const { busy, error, submit } = useSubmit(
     () => {
       const body: Record<string, unknown> = {
-        name: v.name, familyId: v.familyId || null, subfamily: v.subfamily, ...ownerPayload(v.owner, options), priority: v.priority || null,
-        readinessPct: v.readinessPct === '' ? null : Number(v.readinessPct), targetLaunch: v.targetLaunch || null, actualLaunch: v.actualLaunch || null,
-        projectType: v.projectType || null, nextStep: v.nextStep, nextStepDue: v.nextStepDue || null, description: v.description, comment: v.comment, notes: v.notes,
+        name: v.name, familyId: v.familyId || null, subfamily: v.subfamily, brand: v.brand || null, ...ownerPayload(v.owner, options), priority: v.priority || null,
+        readinessPct: v.readinessPct === '' ? null : Number(v.readinessPct), startDate: v.startDate || null, targetLaunch: v.targetLaunch || null, actualLaunch: v.actualLaunch || null,
+        nextStep: v.nextStep, nextStepDue: v.nextStepDue || null, description: v.description, comment: v.comment, notes: v.notes,
       };
-      if (!blockedByBlocker) body.health = v.health || null;
       if (!p) body.stage = v.stage;
       return p ? trackerCall<ProductDetail>(`/products/${p.code}`, token, 'PATCH', body) : trackerCall<ProductDetail>('/products', token, 'POST', body);
     },
@@ -145,11 +144,17 @@ export function ProductForm({ options, lookup, detail, onSaved, onCancel }: { op
           {lookup.stages.map((x) => <option key={x.code} value={x.code ?? ''}>{x.label}</option>)}
         </select>
       </Field>
-      <Field label="Health" field="health" error={error} hint={blockedByBlocker ? 'Blocked while a Blocker is open.' : 'Blocked is set by adding a Blocker.'}>
-        <select id="pdt-health" className={s.select} value={blockedByBlocker ? 'BLOCKED' : v.health} onChange={set('health')} disabled={blockedByBlocker}>
-          {!blockedByBlocker && NOT_SET_OPTION}
-          {lookup.health.filter((x) => x.code !== 'BLOCKED' || blockedByBlocker || v.health === 'BLOCKED').map((x) => <option key={x.code} value={x.code ?? ''}>{x.label}</option>)}
+      <Field label="Brand" field="brand" error={error}>
+        <select id="pdt-brand" className={s.select} value={v.brand} onChange={set('brand')}>
+          <option value="">Unassigned</option>
+          {[...new Set([...lookup.brands.map((x) => x.label), ...(v.brand && v.brand !== 'Unassigned' ? [v.brand] : [])])].map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
+      </Field>
+      <Field label={<>Status <VisualInfoIcons title="Status" {...vh('productDevelopment.statusField')} size={12} /></>} field="status" error={null}
+        hint={p ? 'Automatic from the start date, the target launch and the stage. Change it by hand in the product panel.' : 'Automatic once the start date and target launch are set.'}>
+        <span className={s.statusField} data-testid="pdt-form-status">
+          {p ? <HealthChip code={p.health} lookup={lookup} product={p} /> : <span className={s.muted}>Calculated after saving</span>}
+        </span>
       </Field>
       <Field label="Owner" field="owner" error={error}>
         <OwnerInput id="pdt-owner" value={v.owner} onChange={(o) => setV({ ...v, owner: o })} options={options} error={error} />
@@ -160,19 +165,16 @@ export function ProductForm({ options, lookup, detail, onSaved, onCancel }: { op
           {lookup.priorities.map((x) => <option key={x.code} value={x.code ?? ''}>{x.label}</option>)}
         </select>
       </Field>
-      <Field label="Readiness %" field="readinessPct" error={error} hint="0–100, estimated by the owner. 100% only in Launch ready or Launched.">
+      <Field label="Readiness %" field="readinessPct" error={error} hint={`0–100, estimated by the owner. 100% only in ${lookup.stages.slice(-2).map((x) => x.label).join(' or ')}.`}>
         <input id="pdt-readinessPct" className={cls(s.input, 'readinessPct', error)} type="number" min={0} max={100} step={1} value={v.readinessPct} onChange={set('readinessPct')} />
       </Field>
-      <Field label="Project type" field="projectType" error={error}>
-        <select id="pdt-projectType" className={s.select} value={v.projectType} onChange={set('projectType')}>
-          {NOT_SET_OPTION}
-          {lookup.projectTypes.map((x) => <option key={x.code} value={x.code ?? ''}>{x.label}</option>)}
-        </select>
+      <Field label="Start date" field="startDate" error={error} hint="When development started. Needed for the automatic status.">
+        <input id="pdt-startDate" className={cls(s.input, 'startDate', error)} type="date" value={v.startDate} onChange={set('startDate')} />
       </Field>
-      <Field label={stage === 'IDEA' ? 'Target launch (optional)' : stage === 'LAUNCHED' ? 'Target launch (optional)' : 'Target launch'} field="targetLaunch" error={error}>
+      <Field label={stage === lookup.stages[0]?.code || stage === lookup.launchStage ? 'Target launch (optional)' : 'Target launch'} field="targetLaunch" error={error}>
         <input id="pdt-targetLaunch" className={cls(s.input, 'targetLaunch', error)} type="date" value={v.targetLaunch} onChange={set('targetLaunch')} />
       </Field>
-      {stage === 'LAUNCHED' && (
+      {stage === lookup.launchStage && (
         <Field label="Actual launch" field="actualLaunch" error={error}>
           <input id="pdt-actualLaunch" className={cls(s.input, 'actualLaunch', error)} type="date" value={v.actualLaunch} onChange={set('actualLaunch')} />
         </Field>
@@ -211,9 +213,9 @@ export function StageForm({ product, lookup, initialStage, onSaved, onCancel }: 
   const [comment, setComment] = useState('');
   const [actual, setActual] = useState(product.actualLaunch ?? '');
   const [target, setTarget] = useState(product.targetLaunch ?? '');
-  const needsTarget = !product.targetLaunch && ['RESEARCH', 'DEVELOPMENT', 'TESTING', 'LAUNCH_READY'].includes(to);
+  const needsTarget = !product.targetLaunch && to !== lookup.launchStage && to !== lookup.stages[0]?.code;
   const { busy, error, submit } = useSubmit(
-    () => trackerCall<ProductDetail>(`/products/${product.code}/stage`, token, 'POST', { toStage: to, comment, ...(to === 'LAUNCHED' ? { actualLaunch: actual || null } : {}), ...(needsTarget ? { targetLaunch: target || null } : {}) }),
+    () => trackerCall<ProductDetail>(`/products/${product.code}/stage`, token, 'POST', { toStage: to, comment, ...(to === lookup.launchStage ? { actualLaunch: actual || null } : {}), ...(needsTarget ? { targetLaunch: target || null } : {}) }),
     onSaved,
   );
   return (
@@ -223,7 +225,7 @@ export function StageForm({ product, lookup, initialStage, onSaved, onCancel }: 
           {lookup.stages.filter((x) => x.code !== product.stage).map((x) => <option key={x.code} value={x.code ?? ''}>{x.label}</option>)}
         </select>
       </Field>
-      {to === 'LAUNCHED' && (
+      {to === lookup.launchStage && (
         <Field label="Actual launch" field="actualLaunch" error={error}>
           <input id="pdt-actualLaunch" className={cls(s.input, 'actualLaunch', error)} type="date" value={actual} onChange={(e) => setActual(e.target.value)} />
         </Field>
@@ -252,10 +254,9 @@ export function StageForm({ product, lookup, initialStage, onSaved, onCancel }: 
 export function UpdateForm({ detail, lookup, today, existing, onSaved, onCancel }: { detail: ProductDetail; lookup: Lookup; today: string; existing?: StatusUpdateRow; onSaved: (d: ProductDetail) => void; onCancel: () => void }) {
   const { token } = useAuth();
   const p = detail.product;
-  const forced = detail.blockers.some((b) => b.kind === 'BLOCKER' && (b.status === 'OPEN' || b.status === 'IN_PROGRESS'));
   const [v, setV] = useState({
     updateDate: existing?.updateDate ?? today,
-    health: existing ? (existing.health ?? '') : forced ? 'BLOCKED' : p.health === 'BLOCKED' ? 'AT_RISK' : (p.health ?? ''),
+    health: existing?.health ?? '',
     readinessPct: String((existing ? existing.readinessPct : p.readinessPct) ?? ''),
     summary: existing?.summary ?? '',
     nextStep: existing?.nextStep ?? '',
@@ -271,10 +272,10 @@ export function UpdateForm({ detail, lookup, today, existing, onSaved, onCancel 
       <Field label="Update date" field="updateDate" error={error}>
         <input id="pdt-updateDate" className={cls(s.input, 'updateDate', error)} type="date" max={today} value={v.updateDate} onChange={set('updateDate')} />
       </Field>
-      <Field label="Health" field="health" error={error} hint={forced ? 'Blocked while a Blocker is open.' : undefined}>
-        <select id="pdt-health" className={cls(s.select, 'health', error)} value={v.health} onChange={set('health')} disabled={forced}>
-          {!forced && NOT_SET_OPTION}
-          {lookup.health.filter((x) => (forced ? x.code === 'BLOCKED' : x.code !== 'BLOCKED')).map((x) => <option key={x.code} value={x.code ?? ''}>{x.label}</option>)}
+      <Field label="Status noted (optional)" field="health" error={error} hint="A note on this update only: the product's status is automatic or set by hand in the product panel.">
+        <select id="pdt-health" className={cls(s.select, 'health', error)} value={v.health} onChange={set('health')}>
+          {NOT_SET_OPTION}
+          {lookup.health.map((x) => <option key={x.code} value={x.code ?? ''}>{x.label}</option>)}
         </select>
       </Field>
       <Field label="Readiness %" field="readinessPct" error={error}>

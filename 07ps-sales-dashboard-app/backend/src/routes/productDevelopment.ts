@@ -117,9 +117,7 @@ productDevelopmentRouter.get('/options', canRead, h(async (req, res) => {
   });
 }));
 
-productDevelopmentRouter.get('/overview', canRead, h(async (req, res) => {
-  res.json(await mon.getOverview(ck(res), str(req.query.quarter), { userId: uid(req), roles: await roles(req, res) }));
-}));
+// The Gate overview (GET /overview: KPI tiles, funnel, alerts) was removed on 2026-12-01 with its page.
 productDevelopmentRouter.get('/tree', canRead, h(async (_req, res) => { res.json({ tree: await tree.getTree(ck(res)) }); }));
 productDevelopmentRouter.get('/roadmap', canRead, h(async (_req, res) => { res.json(await mon.getRoadmap(ck(res))); }));
 productDevelopmentRouter.get('/products/:id', canRead, h(async (req, res) => { res.json(await mon.getProductPanel(ck(res), pid(req))); }));

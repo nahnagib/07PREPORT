@@ -246,3 +246,18 @@ export async function exportShareBarAsImage(opts: {
     // a convenience action: never break the page
   }
 }
+
+/**
+ * PNG of an HTML visual that is not an SVG chart (e.g. the Product Development launch heatmap, a table): rasterised with
+ * html2canvas on the card's own background, at 2x. Same download as exportSvgAsImage.
+ */
+export async function exportElementAsImage(element: HTMLElement | null, fileName: string): Promise<void> {
+  if (!element) return;
+  const html2canvas = (await import('html2canvas')).default;
+  const background = getComputedStyle(element).backgroundColor || '#ffffff';
+  const canvas = await html2canvas(element, { backgroundColor: background, scale: 2, logging: false });
+  const link = document.createElement('a');
+  link.download = `${fileName}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+}
