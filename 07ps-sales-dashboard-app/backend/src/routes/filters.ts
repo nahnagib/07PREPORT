@@ -482,8 +482,8 @@ filtersRouter.get('/options', async (req, res, next) => {
     if (from && to && from > to) from = to;
 
     const result = await getFilterOptions({ from, to }, selection, scope);
-    // Role holders of the Salesperson filter (2026-12-01): picked by name = their scope (scopeKeys), "Name (Personal)" =
-    // their own figures (salespersonKeys). Only for callers who may see every salesperson (a role scope there would
+    // Role holders of the Salesperson filter (2026-12-01): one entry each = their scope (scopeKeys; 2026-12-06 the
+    // "Name (Personal)" entry is gone: their own figures are the People table's Personal row). Only for callers who may see every salesperson (a role scope there would
     // widen a restricted caller's view; middleware/scopeContext.ts drops it for them too).
     const restricted = isSalesperson || (scope.salespersonKeys?.length ?? 0) > 0;
     const month = (to ?? new Date().toISOString().slice(0, 10)).slice(0, 7);

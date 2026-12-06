@@ -16,6 +16,9 @@ export interface SalesPersonPerformance extends PeopleFigures {
   /** A B2B / B2C Director is a person like any other (2026-11-16): key = the director's own SalespersonKey (2026-11-17),
    * actual = the channel's sales, target = the director's TargetLevel = Director rows of sales_targets.xlsx. */
   key: number; name: string; status: PeopleStatus; lastYear: number; fullYearTarget: number | null; months: PeopleMonth[];
+  /** 2026-12-06 (backend fetchPersonInfo): LeftMonth (last month worked), inactive = left this year before the anchor month
+   * (still counted, only flagged), and the team at the anchor month. Optional for older API responses. */
+  leftMonth?: string | null; inactive?: boolean; teamKey?: string | null; teamName?: string | null;
 }
 export interface PeopleStatusDefinition {
   key: PeopleStatus; label: string; range: string; benchmark: number | null; direction: 'min' | 'max' | null;
@@ -48,7 +51,7 @@ export interface PeopleOverview {
   /** A role holder's own Salesperson figures (2026-12-01): the Personal row under their main (scope) row. A breakdown of
    * that row: never in `people`, so never in a count, total, chart or ranking. */
   personalRows?: SalesPersonPerformance[];
-  /** What each listed role holder's row is: their scope, or (picked as "Name (Personal)") their own figures. */
+  /** What each listed role holder's row is: 'scope' = their role row (the whole scope of their roles). */
   views?: Record<number, 'scope' | 'personal'>;
 }
 
@@ -106,6 +109,19 @@ export function rankPeople(people: SalesPersonPerformance[]): SalesPersonPerform
 export function topPerson(people: SalesPersonPerformance[], status: PeopleStatus): SalesPersonPerformance | null {
   const ranked = rankPeople(people.filter((p) => p.status === status));
   return (showsBest(status) ? ranked[0] : ranked[ranked.length - 1]) ?? null;
+}
+
+/**
+ * What a role row adds to a sum (2026-12-06): its scope already holds the rows listed below it, so a total, a tier card,
+ * the pulse, MoM or the trend counts only the role holder's own Personal figures (none = 0). Its tiers stay the scope's.
+ */
+export function countedFigures(row: SalesPersonPerformance, personal: SalesPersonPerformance | null): SalesPersonPerformance {
+  const own = new Map((personal?.months ?? []).map((m) => [m.month, m]));
+  return {
+    ...row, actual: personal?.actual ?? 0, target: personal?.target ?? null, lastYear: personal?.lastYear ?? 0,
+    fullYearTarget: personal?.fullYearTarget ?? null,
+    months: row.months.map((m) => ({ ...m, actual: own.get(m.month)?.actual ?? 0, target: own.get(m.month)?.target ?? null })),
+  };
 }
 
 /** Team pulse: YTD achievement and gap, and the monthly run-rate needed for the full-year target against the current one. */

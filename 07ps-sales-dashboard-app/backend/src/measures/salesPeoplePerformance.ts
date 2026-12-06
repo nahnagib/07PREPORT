@@ -361,17 +361,60 @@ export async function computeSalesPeoplePerformance(pool: Pool, anchor: Date, fi
     reconciliation = { listed: sums, gap, rows };
   }
 
+  const info = await fetchPersonInfo(pool, [...listed, ...personalRows].map((p) => p.key), anchor);
+  const withInfo = <T extends { key: number }>(p: T) => ({ ...p, ...(info.get(p.key) ?? NO_PERSON_INFO) });
+
   return {
     anchorDate: anchor.toISOString().slice(0, 10), monthsElapsed, statuses: PERFORMANCE_STATUSES,
     // a director is a person: everywhere on the page, in every count and sum
-    people: listed.sort((a, b) => b.actual - a.actual || a.name.localeCompare(b.name)),
+    people: listed.sort((a, b) => b.actual - a.actual || a.name.localeCompare(b.name)).map(withInfo),
     // a role holder's own figures, keyed like their main row: a breakdown, never in a count or a sum
-    personalRows,
+    personalRows: personalRows.map(withInfo),
     // role holders: their levels (the "Manager · 2 teams" badge); views = what each listed role holder's row is
     roles, views,
     contributions: [...contributions, ...directors.flatMap((d) => d.contributions)], company,
     directorVacancies: hierarchy ? [] : directorVacancies, reconciliation,
   };
+}
+
+/** A listed person's status and team (2026-12-06): `inactive` = left the company this year before the anchor month
+ * (dim_salesperson status Left, LeftMonth = the last month worked, from the structure file's Assignments); `team` = the
+ * team their sales roll up to at the anchor month (fact_salesperson_team_month, a leaver's last month; else their
+ * dim_salesperson team). Inactive people still count in every total: they are only flagged. */
+export interface PersonInfo { leftMonth: string | null; inactive: boolean; teamKey: string | null; teamName: string | null }
+const NO_PERSON_INFO: PersonInfo = { leftMonth: null, inactive: false, teamKey: null, teamName: null };
+
+/** Left the company in the anchor's year, before the anchor month (LeftMonth = the last month worked). */
+export function isInactiveAt(leftMonth: string | null | undefined, anchor: Date): boolean {
+  const anchorMonth = anchor.toISOString().slice(0, 7);
+  return !!leftMonth && leftMonth >= `${anchorMonth.slice(0, 4)}-01` && leftMonth < anchorMonth;
+}
+
+async function fetchPersonInfo(pool: Pool, keys: number[], anchor: Date): Promise<Map<number, PersonInfo>> {
+  if (!keys.length) return new Map();
+  const [rows] = await pool.query(
+    `SELECT p.personKey, p.leftMonth, p.teamKey, COALESCE(stap.team_name_override, dst.SalesTeam) AS teamName
+     FROM (
+       SELECT ds.SalespersonKey AS personKey, ds.left_month AS leftMonth,
+         COALESCE(tm.SalesTeamKey, NULLIF(ds.SalesTeamKey, '-1')) AS teamKey
+       FROM dim_salesperson ds
+       LEFT JOIN (
+         SELECT m.SalespersonKey, m.SalesTeamKey FROM fact_salesperson_team_month m
+         JOIN (SELECT SalespersonKey, MAX(YearMonth) AS ym FROM fact_salesperson_team_month
+               WHERE YearMonth <= ? AND SalespersonKey IN (?) GROUP BY SalespersonKey) last
+           ON last.SalespersonKey = m.SalespersonKey AND last.ym = m.YearMonth
+       ) tm ON tm.SalespersonKey = ds.SalespersonKey
+       WHERE ds.SalespersonKey IN (?)
+     ) p
+     LEFT JOIN dim_sales_team dst ON dst.SalesTeamKey = p.teamKey
+     LEFT JOIN sales_team_admin_profile stap ON stap.sales_team_key = p.teamKey`,
+    [anchor.toISOString().slice(0, 7), keys, keys],
+  );
+  return new Map((rows as { personKey: number; leftMonth: string | null; teamKey: string | null; teamName: string | null }[])
+    .map((r) => [Number(r.personKey), {
+      leftMonth: r.leftMonth ?? null, inactive: isInactiveAt(r.leftMonth, anchor),
+      teamKey: r.teamKey ?? null, teamName: r.teamName ?? (r.teamKey ?? null),
+    }]));
 }
 
 /**

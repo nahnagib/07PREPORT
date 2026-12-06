@@ -287,7 +287,7 @@ describe('Salesforce Performance: status cards, charts and table', () => {
     fireEvent.click(within(crumbs).getByRole('button', { name: 'All' }));
     expect(within(pie).getByRole('button', { name: /^Majaal/ }).getAttribute('data-highlighted')).toBe('true');
     expect(within(pie).getByRole('button', { name: /^Tika/ }).getAttribute('data-dimmed')).toBe('true');
-    fireEvent.click(screen.getByRole('button', { name: 'Show everyone' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
     expect(within(crumbs).getAllByRole('button').map((b) => b.textContent)).toEqual(['All']);
     expect(within(pie).queryByLabelText('Amal share of YTD actual')).toBeNull();
   });
@@ -298,14 +298,14 @@ describe('Salesforce Performance: status cards, charts and table', () => {
     expect(order).toEqual(['YTD tier summary', 'Top people by category', 'Tier mix', 'MoM performance by tier',
       'Person contribution', 'Actual vs target by month', 'Performance details · 7']);
   });
-  it('a top person or a table row selects that person; Show everyone clears it', async () => {
+  it('a top person or a table row selects that person; Clear selection clears it', async () => {
     render(<Page />);
     const omar = await screen.findByRole('button', { name: 'Omar' });
     fireEvent.click(omar);
     expect(omar.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByText('Selected: Omar')).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Performance details · 1' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Show everyone' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
     fireEvent.click(within(screen.getByRole('table')).getByText('Amal'));
     expect(screen.getByText('Selected: Amal')).toBeTruthy();
   });
@@ -475,14 +475,17 @@ describe('Salesforce Performance: company total = Tachometer, directors as peopl
 });
 
 // Role views (2026-11-29): Amal (1) manages teams A and C and sells in A; Mustapha (20, no Salesperson rows) directs A, B
-// and C. 9002 is a vacant seat of A; Ziad (5) left C in Dec 2025.
-describe('Salesforce Performance: role views (Personal | As Manager)', () => {
+// and C. 9002 is a vacant seat of A; Ziad (5) left C in Dec 2025. 2026-12-06: a leader is opened from the Salesperson
+// filter only (scopeKeys), always on their scope; no Personal toggle, no breadcrumb.
+const total = () => screen.getByRole('button', { name: /^Total sales people/ }).getAttribute('aria-label');
+
+describe('Salesforce Performance: a leader picked in the Salesperson filter (2026-12-06)', () => {
   const fig = (actual: number, target: number) => ({ actual, target, achievement: actual / target, variance: actual - target,
     variancePct: (actual - target) / target, status: (actual >= target ? 'on_target' : 'critical') as PeopleStatus, fullYearTarget: target * 12 });
   const member = (key: number, name: string, leftMonth: string | null = null) => ({ key, name, personStatus: leftMonth ? 'Left' : 'Active',
     leftMonth, ...fig(10, 20) });
   const teamOf = (teamKey: string, members: ReturnType<typeof member>[], managerKey: number | null) => ({
-    teamKey, teamName: `Team ${teamKey}`, isDirect: true, leaderKey: null, leaderName: null, managerKey,
+    teamKey, teamName: `Team ${teamKey}`, isDirect: managerKey == null, leaderKey: null, leaderName: null, managerKey,
     managerName: managerKey ? 'Amal' : null, directorKey: 20, directorName: 'Mustapha', own: fig(40, 100), members, ...fig(85, 200) });
   const a = teamOf('A', [member(1, 'Amal'), member(4, 'Hadi'), member(9002, 'Vacant - A-S1')], 1);
   const b = teamOf('B', [member(2, 'Omar'), member(6, 'Sara')], null);
@@ -501,91 +504,89 @@ describe('Salesforce Performance: role views (Personal | As Manager)', () => {
       { teamKey: 'C', teamName: 'Team C', leaderKey: null, managerKey: 1, directorKey: 20, reportsToKey: 1 },
     ],
   };
-  const total = () => screen.getByRole('button', { name: /^Total sales people/ }).getAttribute('aria-label');
-  beforeEach(() => { vi.mocked(fetchSalesHierarchy).mockResolvedValue(hierarchy as never); });
+  // the API for a picked scope: the leader's role row (their scope, 105 of 400) + the people under them; Amal's own
+  // figures are her Personal row
+  const amalScope = person(1, 'Amal', 105, 'critical', 400);
+  const amalOwn = person(1, 'Amal', 40, 'critical', 100);
+  const rowNames = () => within(screen.getByRole('region', { name: /^Performance details/ })).getAllByRole('row').slice(1)
+    .map((r) => (r as HTMLTableRowElement).cells[0].textContent?.trim());
+  beforeEach(() => {
+    vi.mocked(fetchSalesHierarchy).mockResolvedValue(hierarchy as never);
+    state.effectiveFilters = { segmentKeys: [1, 2], scopeKeys: [1] } as never;
+    vi.mocked(fetchPeopleOverview).mockResolvedValue({ anchorDate: '2026-02-15', monthsElapsed: 1.5, statuses: [...statuses],
+      people: [amalScope, ...team.filter((p) => p.key !== 1)], contributions, personalRows: [amalOwn], views: { 1: 'scope' } });
+  });
+  afterEach(() => { state.effectiveFilters = { segmentKeys: [1, 2] }; });
+  /** the page is loaded: the picked leader's role row (its Team cell) is in the details table */
+  const ready = () => screen.findByTestId('team-roles-1');
 
-  it('a manager opens As Manager: badge, toggle, the three cards, and the tiers count only their teams', async () => {
-    window.history.replaceState(null, '', '/?person=1');
+  it('no leader block (2026-12-06): no header, no Own quota / Team excl. own / Total scope cards, no teams table, no breadcrumb', async () => {
     render(<Page />);
-    const header = await screen.findByTestId('role-header');
-    expect(within(header).getByTestId('role-badge').textContent).toBe('Manager · 2 teams');
-    expect(within(header).getAllByRole('radio').map((r) => `${r.textContent}:${r.getAttribute('aria-checked')}`))
-      .toEqual(['Personal:false', 'As Manager:true']);
-    expect(screen.getByTestId('card-own').textContent).toContain('Own quota');
-    expect(screen.getByTestId('card-team').textContent).toContain('Team excl. own');
-    expect(screen.getByTestId('card-scope').textContent).toContain('2 teams, own quota included once');
-    // Amal, Hadi, Basma: no vacant seat, no Ziad (left in 2025), nobody from team B
+    await ready();
+    for (const id of ['role-header', 'role-scope', 'card-own', 'card-team', 'card-scope', 'hierarchy-nav']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    expect(screen.queryByText(/Own quota|Team excl\. own|Total scope/)).toBeNull();
+    // the tiers, Top people and the details table stay
+    expect(screen.getByRole('region', { name: 'YTD tier summary' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Top people by category' })).toBeTruthy();
+  });
+
+  it('the leader is counted: their role row first, then everyone under them, with the Personal row', async () => {
+    render(<Page />);
+    await ready();
+    // Amal + Hadi + Basma: no vacant seat, no Ziad (left in 2025), nobody from team B
     expect(total()).toBe('Total sales people: 3');
-    const details = screen.getByRole('region', { name: /^Performance details/ });
-    expect(within(details).getAllByRole('row').slice(1).map((r) => (r as HTMLTableRowElement).cells[0].textContent?.trim()))
-      .toEqual(['Amal Manager · 2 teams', 'Basma', 'Hadi']);
+    expect(rowNames()).toEqual(['Amal Manager · 2 teams', '↳Amal Personal', 'Basma', 'Hadi']);
   });
 
-  it('a role holder is one main row with their Personal row right under it, never counted twice (2026-12-01)', async () => {
-    const personal = person(1, 'Amal', 15, 'critical', 50);
-    vi.mocked(fetchPeopleOverview).mockResolvedValue({ anchorDate: '2026-02-15', monthsElapsed: 1.5, statuses: [...statuses], people: team,
-      contributions, personalRows: [personal], views: { 1: 'scope' } });
+  it("the leader's totals are their scope, never the role row + its team added up", async () => {
     render(<Page />);
-    const details = await screen.findByRole('region', { name: /^Performance details/ });
-    const names = within(details).getAllByRole('row').slice(1).map((r) => (r as HTMLTableRowElement).cells[0].textContent?.trim());
-    expect(names.indexOf('↳Amal Personal')).toBe(names.indexOf('Amal Manager · 2 teams') + 1);
-    expect(within(details).getByTestId('personal-chip').textContent).toBe('Personal');
-    expect(total()).toBe('Total sales people: 7'); // the Personal row is not a person of its own
-    fireEvent.click(within(details).getByTestId('personal-row-1'));
-    expect(window.location.search).toBe('?person=1&view=personal');
-  });
-
-  it('a role view totals the role scope, never its scope row + its team added up (2026-12-01)', async () => {
-    window.history.replaceState(null, '', '/?person=1');
-    render(<Page />);
-    await screen.findByTestId('role-header');
-    // the scope: 105 of 400 (fig(105, 400)), not the sum of the people listed in it
-    const total = screen.getByRole('button', { name: /^Total sales people/ });
-    expect(within(total).getByTestId('variance-amount').textContent).toBe('−LYD 295');
+    await ready();
+    const totalCard = screen.getByRole('button', { name: /^Total sales people/ });
+    expect(within(totalCard).getByTestId('variance-amount').textContent).toBe('−LYD 295'); // 105 of 400
     expect(screen.getByRole('region', { name: 'Team pulse' }).textContent).toContain('26.25%');
+    // Critical: Amal (her own 40 of 100 only) + Hadi 45 + Basma 20 = 105 of 300 -> −LYD 195, not 105 + 65 of 400 + 200
+    const critical = within(screen.getByRole('region', { name: 'YTD tier summary' })).getByRole('button', { name: /^Critical: 3 people/ });
+    expect(within(critical).getByTestId('variance-amount').textContent).toBe('−LYD 195');
   });
 
-  it('the toggle switches to Personal and the URL keeps the choice', async () => {
-    window.history.replaceState(null, '', '/?person=1');
+  it("the leader's teams are the hover of their Team cell", async () => {
     render(<Page />);
-    fireEvent.click(within(await screen.findByTestId('role-header')).getByRole('radio', { name: 'Personal' }));
-    expect(window.location.search).toBe('?person=1&view=personal');
-    expect(screen.queryByTestId('role-scope')).toBeNull();
-    expect(total()).toBe('Total sales people: 7'); // Personal: the page as before, Amal selected
-    expect(within(screen.getByTestId('role-header')).getByRole('radio', { name: 'Personal' }).getAttribute('aria-checked')).toBe('true');
+    const teams = await ready();
+    expect(teams.textContent).toBe('Manager');
+    expect(teams.getAttribute('title')).toBe('Team A · Directly\nTeam C · Directly');
   });
 
-  it('teams list their salespeople (vacant seats hidden) and open a team view', async () => {
-    window.history.replaceState(null, '', '/?person=1&view=manager');
+  it('an older link with ?view=personal opens the scope view and drops the parameter', async () => {
+    window.history.replaceState(null, '', '/?view=personal&team=C');
     render(<Page />);
-    const scope = await screen.findByTestId('role-scope');
-    fireEvent.click(within(scope).getByRole('button', { name: 'Show the salespeople of Team A' }));
-    expect(within(scope).queryByTestId('member-9002')).toBeNull();
-    expect(within(scope).getByTestId('member-4').textContent).toContain('Hadi');
-    fireEvent.click(within(scope).getByRole('button', { name: 'Team C' }));
-    expect(screen.getByTestId('team-focus').textContent).toContain('Team: Team C');
-    expect(window.location.search).toBe('?team=C');
-    expect(total()).toBe('Total sales people: 1'); // Basma; Ziad left before this year
-  });
-
-  it('the breadcrumb goes up to the director and back down', async () => {
-    window.history.replaceState(null, '', '/?person=1');
-    render(<Page />);
-    const nav = await screen.findByTestId('hierarchy-nav');
-    await within(nav).findByRole('button', { name: /Manager\s+Amal/ });
-    fireEvent.click(within(nav).getByRole('button', { name: /Director\s+Mustapha/ }));
-    expect(window.location.search).toBe('?person=20&view=director');
-    expect(within(screen.getByTestId('role-header')).getByTestId('role-badge').textContent).toBe('Director · 3 teams');
-    expect(total()).toBe('Total sales people: 5');
-    // one level down from the director: the manager, then the team that reports straight to the director
-    expect(within(screen.getByTestId('hierarchy-nav')).getAllByRole('button').map((b) => b.textContent?.replace(/\s+/g, ' ').trim()))
-      .toEqual(['Everyone', 'Director Mustapha', 'Manager Amal', 'Team Team B']);
-    fireEvent.click(within(screen.getByTestId('hierarchy-nav')).getByRole('button', { name: 'Everyone' }));
+    await ready();
     expect(window.location.search).toBe('');
-    expect(screen.queryByTestId('role-header')).toBeNull();
+    expect(total()).toBe('Total sales people: 3');
   });
 
-  it('search finds people by role; a plain salesperson gets no toggle', async () => {
+  it('a director: Team column = the role, with every team and how it reaches them on hover', async () => {
+    state.effectiveFilters = { segmentKeys: [1, 2], scopeKeys: [20] } as never;
+    vi.mocked(fetchPeopleOverview).mockResolvedValue({ anchorDate: '2026-02-15', monthsElapsed: 1.5, statuses: [...statuses],
+      people: [person(20, 'Mustapha', 600, 'critical', 1600), amalScope, ...team.filter((p) => p.key !== 1)], contributions,
+      personalRows: [amalOwn], views: { 20: 'scope', 1: 'scope' } });
+    render(<Page />);
+    await ready();
+    expect(total()).toBe('Total sales people: 6'); // Mustapha + Amal, Hadi, Omar, Sara, Basma
+    expect(rowNames()[0]).toBe('Mustapha Director · 3 teams');
+    const teams = screen.getByTestId('team-roles-20');
+    expect(teams.textContent).toBe('Director');
+    expect(teams.getAttribute('title')).toBe('Team A · via Manager Amal\nTeam B · Directly\nTeam C · via Manager Amal');
+    // customer groups across the whole scope, the biggest (sales + target) first: B2B, +1 more
+    const row = within(screen.getByRole('region', { name: /^Performance details/ })).getAllByRole('row')[1] as HTMLTableRowElement;
+    expect(row.cells[2].textContent).toBe('B2B+1');
+    expect(row.cells[2].querySelector('[title]')?.getAttribute('title')).toBe('B2B\nB2C');
+  });
+
+  it('search finds people by role; a plain salesperson row only highlights', async () => {
+    state.effectiveFilters = { segmentKeys: [1, 2] };
+    vi.mocked(fetchPeopleOverview).mockResolvedValue({ anchorDate: '2026-02-15', monthsElapsed: 1.5, statuses: [...statuses],
+      people: team, contributions });
     render(<Page />);
     const top = await screen.findByRole('region', { name: 'Top people by category' });
     fireEvent.change(within(top).getByRole('textbox', { name: 'Search sales people' }), { target: { value: 'manager' } });
@@ -596,13 +597,43 @@ describe('Salesforce Performance: role views (Personal | As Manager)', () => {
     expect(screen.getByRole('status').textContent).toContain('Selected: Omar');
   });
 
-  it('without a hierarchy (available: false) the page stays on Personal views', async () => {
+  it('without a hierarchy (available: false) there is no leader view', async () => {
     vi.mocked(fetchSalesHierarchy).mockResolvedValue({ available: false, anchorDate: '2026-02-15', roles: [], teams: [] });
-    window.history.replaceState(null, '', '/?person=1&view=manager');
     render(<Page />);
     await screen.findByRole('region', { name: 'YTD tier summary' });
     expect(screen.queryByTestId('role-header')).toBeNull();
-    expect(screen.queryByTestId('hierarchy-nav')).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('Selected: Amal');
+  });
+});
+
+describe('Salesforce Performance: inactive people (left YTD, 2026-12-06)', () => {
+  beforeEach(() => {
+    vi.mocked(fetchPeopleOverview).mockResolvedValue({ anchorDate: '2026-02-15', monthsElapsed: 1.5, statuses: [...statuses], contributions,
+      people: team.map((p) => (p.key === 3 || p.key === 5 ? { ...p, inactive: true, leftMonth: '2026-01' } : { ...p, teamName: 'Team A' })) });
+  });
+
+  it('the Total card says how many left; hover / click lists them; they still count', async () => {
+    render(<Page />);
+    const note = await screen.findByTestId('inactive-note');
+    expect(note.textContent).toBe('7 · incl. 2 inactive (left YTD)');
+    expect(note.getAttribute('title')).toBe('Basma (left Jan 2026)\nZiad (left Jan 2026)');
+    fireEvent.click(note);
+    expect(screen.getByTestId('inactive-list').textContent).toContain('Basma (left Jan 2026)');
+    expect(total()).toBe('Total sales people: 7');
+    // the click on the note does not press the card (no tier was picked, so Total stays pressed)
+    expect(screen.getByRole('button', { name: /^Total sales people/ }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('the table tags them Inactive and has a Status column; Team and Customer group follow Name', async () => {
+    render(<Page />);
+    const details = await screen.findByRole('region', { name: /^Performance details/ });
+    expect(within(details).getAllByTestId('inactive-chip')).toHaveLength(2);
+    const headers = within(details).getAllByRole('columnheader').map((h) => h.textContent);
+    expect(headers.slice(0, 3)).toEqual(['Name', 'Team', 'Customer group']);
+    expect(headers.at(-1)).toBe('Status');
+    const basma = within(details).getAllByRole('row').find((r) => r.textContent?.startsWith('Basma')) as HTMLTableRowElement;
+    expect(basma.cells[basma.cells.length - 1].textContent).toBe('Inactive');
+    expect(basma.cells[2].textContent).toBe('B2B');
+    const omar = within(details).getAllByRole('row').find((r) => r.textContent?.startsWith('Omar')) as HTMLTableRowElement;
+    expect(omar.cells[1].textContent).toBe('Team A');
   });
 });

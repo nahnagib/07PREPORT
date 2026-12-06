@@ -186,7 +186,7 @@ export function FilterBar({
   const loading = scoped.businessUnits.loading;
   const customerOptions = (scoped.customers.data ?? []).map((o) => ({ value: String(o.customer_key), label: String(o.customer_name) }));
   const customerValue = (filters.customerKeys ?? []).map(String);
-  // Team Leaders / Managers / Directors: "Name · Manager · 2 teams" = their scope, "Name (Personal)" = their own figures
+  // Team Leaders / Managers / Directors: one entry "Name · Manager" = their scope (2026-12-06: no "(Personal)" entry)
   const roleHolders = scoped.roles ?? [];
 
   // Which date scope narrows the option lists depends on this page's date control.

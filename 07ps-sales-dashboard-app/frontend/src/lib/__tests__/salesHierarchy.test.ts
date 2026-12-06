@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  breadcrumb, children, effectiveView, isCurrent, levelView, matchesRoleSearch, parsePerson, parseView, roleBadge, roleOf,
-  scopePersonKeys, viewOptions, visibleMembers, workedInPeriod,
+  levelView, matchesRoleSearch, parsePerson, roleBadge, roleLevelsLabel, roleOf, scopePersonKeys, viaLabel, visibleMembers,
+  workedInPeriod,
   type HierarchyLevelView, type HierarchyMember, type HierarchyRole, type HierarchyTeam, type SalesHierarchy, type ScopeFigures,
 } from '../salesHierarchy';
 
@@ -44,25 +44,10 @@ const hierarchy: SalesHierarchy = {
 const ANCHOR = '2026-11-28';
 
 describe('views', () => {
-  it('a role holder opens on their whole scope (2026-12-01); a plain salesperson on Personal; a bad ?view= falls back', () => {
-    expect(effectiveView(roleOf(hierarchy, 34), null)).toBe('scope');
-    expect(effectiveView(roleOf(hierarchy, 53), null)).toBe('scope'); // Team Leader + Manager: every team once
-    expect(effectiveView(roleOf(hierarchy, 53), 'team_leader')).toBe('team_leader');
-    expect(effectiveView(roleOf(hierarchy, 34), 'personal')).toBe('personal');
-    expect(effectiveView(roleOf(hierarchy, 34), 'director')).toBe('scope'); // 34 is no director
-    expect(effectiveView(roleOf(hierarchy, 70), 'manager')).toBe('personal'); // Huda holds no role
-  });
-
   it('the scope view is the one level, or every team once for several levels', () => {
     expect(levelView(roleOf(hierarchy, 34), 'scope')?.level).toBe('Manager');
     expect(levelView(roleOf(hierarchy, 53), 'scope')?.level).toBe('Any');
     expect(levelView(roleOf(hierarchy, 70), 'scope')).toBeNull();
-  });
-
-  it('toggle: Personal, the scope, and one option per level only for several levels', () => {
-    expect(viewOptions(roleOf(hierarchy, 53)).map((o) => o.label)).toEqual(['Personal', 'All roles', 'As Team Leader', 'As Manager']);
-    expect(viewOptions(roleOf(hierarchy, 54)).map((o) => [o.value, o.label])).toEqual([['personal', 'Personal'], ['scope', 'As Director']]);
-    expect(viewOptions(null)).toEqual([]);
   });
 
   it('the role badge names the role and the number of teams', () => {
@@ -74,12 +59,10 @@ describe('views', () => {
 
   it('no hierarchy (available: false) means no roles at all', () => {
     expect(roleOf({ ...hierarchy, available: false }, 34)).toBeNull();
-    expect(levelView(roleOf(hierarchy, 34), 'personal')).toBeNull();
     expect(levelView(roleOf(hierarchy, 34), 'manager')?.teamCount).toBe(2);
   });
 
   it('parses the URL state', () => {
-    expect([parseView('manager'), parseView('boss'), parseView(null)]).toEqual(['manager', null, null]);
     expect([parsePerson('34'), parsePerson('x'), parsePerson(''), parsePerson(null)]).toEqual([34, null, null, null]);
   });
 });
@@ -90,12 +73,6 @@ describe('who is listed', () => {
     expect(visibleMembers(cnt, ANCHOR).map((m) => m.key)).toEqual([33]); // Old left in 2025
     expect(workedInPeriod('2025-12', '2026-03-01')).toBe(false);
     expect(workedInPeriod('2026-08', '2026-03-01')).toBe(true);
-  });
-
-  it('a leaver is not current after their LeftMonth', () => {
-    expect(isCurrent('2026-08', '2026-08-31')).toBe(true);
-    expect(isCurrent('2026-08', '2026-09-01')).toBe(false);
-    expect(isCurrent(null, '2026-09-01')).toBe(true);
   });
 
   it('the scope of a role view: everyone listed in its teams, the manager included once', () => {
@@ -110,30 +87,18 @@ describe('who is listed', () => {
   });
 });
 
-describe('breadcrumb Director -> Manager -> Team Leader -> Team -> Salesperson', () => {
-  it('a manager: their director, then them', () => {
-    expect(breadcrumb(hierarchy, { personKey: 34, level: 'Manager' }).map((c) => `${c.kind} ${c.label}`))
-      .toEqual(['Director Mustapha', 'Manager Ibrahim']);
+describe('Team column of a role row (2026-12-06)', () => {
+  it('names the role, the highest level first', () => {
+    expect(roleLevelsLabel(roleOf(hierarchy, 54)!)).toBe('Director');
+    expect(roleLevelsLabel(roleOf(hierarchy, 53)!)).toBe('Manager, Team Leader');
   });
 
-  it('a team with a leader and no manager skips the manager', () => {
-    expect(breadcrumb(hierarchy, { teamKey: 'MJ-BEN-BC-01', salesperson: { key: 70, name: 'Huda' } }).map((c) => c.kind))
-      .toEqual(['Director', 'Team Leader', 'Team', 'Salesperson']);
-  });
-
-  it('a plain salesperson: the path to their team', () => {
-    expect(breadcrumb(hierarchy, { salesperson: { key: 33, name: 'Nour' } }).map((c) => c.label))
-      .toEqual(['Mustapha', 'Ibrahim', 'Team TK-CNT-BB', 'Nour']);
-  });
-
-  it('the next level down: directors, then their managers / leaders, then teams, then current salespeople', () => {
-    expect(children(hierarchy, null, ANCHOR).map((c) => c.label)).toEqual(['Mustapha']);
-    const director = breadcrumb(hierarchy, { personKey: 54, level: 'Director' }).at(-1)!;
-    expect(children(hierarchy, director, ANCHOR).map((c) => `${c.kind} ${c.label}`)).toEqual(['Manager Ibrahim', 'Team Leader Samar']);
-    const manager = breadcrumb(hierarchy, { personKey: 34, level: 'Manager' }).at(-1)!;
-    expect(children(hierarchy, manager, ANCHOR).map((c) => c.label)).toEqual(['Team TK-CNT-BB', 'Team TK-WST-BB']);
-    const wstCrumb = { kind: 'Team' as const, label: 'Team TK-WST-BB', teamKey: 'TK-WST-BB' };
-    expect(children(hierarchy, wstCrumb, ANCHOR).map((c) => c.label)).toEqual(['Ibrahim']); // Firas left in Aug, 9002 vacant
-    expect(children(hierarchy, wstCrumb, '2026-05-01').map((c) => c.label)).toEqual(['Ibrahim', 'Firas']);
+  it('lists how each team reaches the role holder: directly, or through the next role below', () => {
+    const director = roleOf(hierarchy, 54)!;
+    expect(viaLabel({ ...wst, isDirect: false }, director)).toBe('via Manager Ibrahim');
+    expect(viaLabel({ ...ben, isDirect: false }, director)).toBe('via Team Leader Samar');
+    expect(viaLabel(wst, director)).toBe('Directly');
+    const manager = roleOf(hierarchy, 53)!;
+    expect(viaLabel({ ...ben, isDirect: false, leaderKey: 53, leaderName: 'Mohaned' }, manager)).toBe('Directly');
   });
 });

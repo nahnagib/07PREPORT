@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Pool } from 'mysql2/promise';
 import { computeBreakdown, computeMtdCard, computeYtdCard } from '../tachometer';
 import {
-  computePersonContributions, computeSalesPeoplePerformance, isVacantSalesSeat, performanceFigures, performanceStatus,
+  computePersonContributions, computeSalesPeoplePerformance, isInactiveAt, isVacantSalesSeat, performanceFigures, performanceStatus,
 } from '../salesPeoplePerformance';
 vi.mock('../tachometer', () => ({ computeBreakdown: vi.fn(), computeYtdCard: vi.fn(), computeMtdCard: vi.fn() }));
 const row = (key: number | string, actual: number, target: number | null) => ({
@@ -83,11 +83,35 @@ it('returns team-level YTD contributions for people with a target only', async (
     segmentKey: 1, segmentName: 'B2B', teamKey, teamName: `Team ${teamKey}`, amount });
   const query = vi.fn()
     .mockResolvedValueOnce([[atom(1, 'A', 45), atom(1, 'B', 15), atom(2, 'A', 40)]])
-    .mockResolvedValueOnce([[atom(1, 'A', 30), atom(1, 'B', 10)]]);
+    .mockResolvedValueOnce([[atom(1, 'A', 30), atom(1, 'B', 10)]])
+    .mockResolvedValue([[]]);
   const result = await computeSalesPeoplePerformance({ query } as unknown as Pool, new Date('2026-01-15T00:00:00Z'), {});
   expect(result.contributions.map((c) => [c.personKey, c.teamKey, c.revenue, c.target])).toEqual([
     [1, 'A', 45, 150], [1, 'B', 15, 50],
   ]);
+});
+
+it('flags people who left this year before the anchor month and gives each row its team at the anchor month (2026-12-06)', async () => {
+  vi.mocked(computeBreakdown).mockImplementation(async (_pool, _anchor, _filters, period) =>
+    (period === 'ytd' ? [row(1, 60, 200), row(2, 40, 100), row(3, 10, 50)] : []));
+  const query = vi.fn(async (sql: string) => (sql.includes('fact_salesperson_team_month')
+    ? [[{ personKey: 1, leftMonth: '2026-07', teamKey: 'TK-WST-BB', teamName: 'Tripoli B2B' },
+      { personKey: 2, leftMonth: '2026-11', teamKey: 'TK-EST-BB', teamName: null },
+      { personKey: 3, leftMonth: null, teamKey: null, teamName: null }]]
+    : [[]]));
+  const result = await computeSalesPeoplePerformance({ query } as unknown as Pool, new Date('2026-11-15T00:00:00Z'), {});
+  const byKey = new Map(result.people.map((p) => [p.key, p]));
+  expect(byKey.get(1)).toMatchObject({ inactive: true, leftMonth: '2026-07', teamName: 'Tripoli B2B' });
+  // LeftMonth = the last month worked: November is still worked at a November anchor
+  expect(byKey.get(2)).toMatchObject({ inactive: false, teamName: 'TK-EST-BB' });
+  expect(byKey.get(3)).toMatchObject({ inactive: false, teamName: null });
+  expect(result.people).toHaveLength(3); // inactive people stay listed and counted
+});
+
+it('inactive = left in the anchor year, before the anchor month', () => {
+  const anchor = new Date('2026-08-10T00:00:00Z');
+  expect([isInactiveAt('2026-07', anchor), isInactiveAt('2026-08', anchor), isInactiveAt('2025-12', anchor), isInactiveAt(null, anchor)])
+    .toEqual([true, false, false, false]);
 });
 
 it('leaves out placeholder seats and returns the full-year target and months elapsed', async () => {

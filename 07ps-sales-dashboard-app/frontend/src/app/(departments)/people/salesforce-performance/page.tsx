@@ -37,16 +37,15 @@ import { CATEGORICAL_8 } from '../../../../lib/marcom/palette';
 import {
   CONTRIBUTION_LEVEL_LABEL, STATUS_COLOR, STATUS_ORDER, benchmarkMet, contributionSlices, filterPeople,
   monthlyStatusPerformance, peopleSummary, personPath, personShares, showsBest, statusMix, teamPulse, topPerson,
-  CHANNEL_SEGMENT, RECONCILIATION_REASON_LABEL, parseChannel, totalPulse,
+  CHANNEL_SEGMENT, RECONCILIATION_REASON_LABEL, countedFigures, parseChannel, totalPulse,
   type DirectorChannel, type DrillStep, type PeopleReconciliation, type PeopleStatus,
   type PeopleStatusDefinition, type SalesPersonPerformance, type TotalFigures,
 } from '../../../../lib/salesPeoplePerformance';
 import {
-  breadcrumb, effectiveView, levelView, matchesRoleSearch, parsePerson, parseView, roleOf, scopePersonKeys, viewLevel, viewOptions,
-  visibleMembers, type Crumb, type HierarchyView,
+  levelView, matchesRoleSearch, parsePerson, roleLevelsLabel, roleOf, scopePersonKeys, viaLabel,
 } from '../../../../lib/salesHierarchy';
 import { DataQualityRow } from '../../../../components/DataQualityRow';
-import { HierarchyNav, PersonalChip, RoleBadge, RoleHeader, RoleScope } from './RoleViews';
+import { InactiveChip, PersonalChip, RoleBadge } from './RoleViews';
 import { vh, type VisualHelpId } from '../../../../lib/visualHelp';
 import styles from './page.module.css';
 
@@ -145,8 +144,10 @@ function VsTarget({ people, total }: { people: SalesPersonPerformance[]; total?:
   );
 }
 
-function StatusCard({ definition, people, pressed, dimmed = false, onPress }: {
+function StatusCard({ definition, people, counted, pressed, dimmed = false, onPress }: {
   definition: PeopleStatusDefinition; people: SalesPersonPerformance[]; pressed: boolean; dimmed?: boolean; onPress: () => void;
+  /** The figures a row adds to a sum (a role row: its own Personal figures only, its scope holds the other rows). */
+  counted: (p: SalesPersonPerformance) => SalesPersonPerformance;
 }) {
   const color = STATUS_COLOR[definition.key];
   return (
@@ -154,20 +155,36 @@ function StatusCard({ definition, people, pressed, dimmed = false, onPress }: {
       className={`ps-card-clickable ${styles.statusCard}`} style={{ '--status': color, borderInlineStart: `4px solid ${color}` } as React.CSSProperties}>
       <span className={styles.cardTitle}><span className={styles.dot} aria-hidden />{definition.label}</span>
       <div className={styles.cardValue}>{people.length}</div>
-      <VsTarget people={people} />
+      <VsTarget people={people.map(counted)} />
     </Card>
   );
 }
 
-function TotalCard({ people, total, pressed, dimmed = false, onPress }: {
+function TotalCard({ people, total, inactive, pressed, dimmed = false, onPress }: {
   people: SalesPersonPerformance[]; total?: TotalFigures; pressed: boolean; dimmed?: boolean; onPress: () => void;
+  /** People who left the company this year (still counted: their sales and targets are real). */
+  inactive: SalesPersonPerformance[];
 }) {
+  const [showInactive, setShowInactive] = useState(false);
+  const names = inactive.map((p) => `${p.name}${p.leftMonth ? ` (left ${monthLabel(p.leftMonth)})` : ''}`);
   return (
     <Card {...pressable(onPress)} aria-pressed={pressed} aria-label={`Total sales people: ${people.length}`} data-dimmed={dimmed || undefined}
       className={`ps-card-clickable ${styles.statusCard}`}
       style={{ '--status': 'var(--ps-color-accent)', borderInlineStart: '4px solid var(--ps-color-accent)' } as React.CSSProperties}>
       <span className={styles.cardTitle}><Users size={14} aria-hidden />Total sales people</span>
       <div className={styles.cardValue}>{people.length}</div>
+      {inactive.length > 0 && (
+        <button type="button" className={styles.inactiveNote} title={names.join('\n')} aria-expanded={showInactive}
+          data-testid="inactive-note" onClick={(e) => { e.stopPropagation(); setShowInactive((v) => !v); }}
+          onKeyDown={(e) => e.stopPropagation()}>
+          {people.length} · incl. {inactive.length} inactive (left YTD)
+        </button>
+      )}
+      {showInactive && (
+        <ul className={styles.inactiveList} data-testid="inactive-list" onClick={(e) => e.stopPropagation()}>
+          {names.map((n) => <li key={n} dir="auto">{n}</li>)}
+        </ul>
+      )}
       <VsTarget people={people} total={total} />
     </Card>
   );
@@ -305,12 +322,11 @@ export default function SalesPeoplePerformancePage() {
   const [hiddenLines, setHiddenLines] = useState<ReadonlySet<PeopleStatus>>(new Set());
   const [drill, setDrill] = useState<DrillStep[]>([]);
   const [downloading, setDownloading] = useState<string | null>(null);
-  // Role views (2026-11-29): ?person=34&view=manager (Personal | As Team Leader | As Manager | As Director), ?team= a team.
+  // The team hierarchy (2026-11-29): a role holder picked in the Salesperson filter shows their whole scope.
   const hierarchy = useSalesHierarchy(token, anchorDate, requestFilters, authError, retryAuth, canView('sales_people_performance'));
-  const [viewParam, setViewParam] = useState<HierarchyView | null>(null);
-  const [teamKey, setTeamKey] = useState<string | null>(null);
-  useEffect(() => { setPersonKey(null); setMixMonth(''); setDrill([]); setViewParam(null); setTeamKey(null); }, [anchorDate, filterKey]);
+  useEffect(() => { setPersonKey(null); setMixMonth(''); setDrill([]); }, [anchorDate, filterKey]);
   // The Team tiers filter is in the URL (?tier=top_performer ...), so a refresh or a shared link keeps it (2026-11-15).
+  // ?view= / ?team= of older links (the removed Personal toggle and hierarchy breadcrumb) are dropped: the scope view.
   useEffect(() => {
     try {
       const query = new URLSearchParams(window.location.search);
@@ -318,8 +334,6 @@ export default function SalesPeoplePerformancePage() {
       if (tier && (STATUS_ORDER as readonly string[]).includes(tier)) setStatus(tier as PeopleStatus);
       setChannel(parseChannel(query.get('channel')));
       setPersonKey(parsePerson(query.get('person')));
-      setViewParam(parseView(query.get('view')));
-      setTeamKey(query.get('team') || null);
     } catch {
       /* no URL: everyone */
     }
@@ -333,15 +347,13 @@ export default function SalesPeoplePerformancePage() {
       else url.searchParams.delete('channel');
       if (personKey != null) url.searchParams.set('person', String(personKey));
       else url.searchParams.delete('person');
-      if (personKey != null && viewParam) url.searchParams.set('view', viewParam);
-      else url.searchParams.delete('view');
-      if (teamKey && personKey == null) url.searchParams.set('team', teamKey);
-      else url.searchParams.delete('team');
+      url.searchParams.delete('view');
+      url.searchParams.delete('team');
       if (url.href !== window.location.href) window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
     } catch {
       /* the filter still applies */
     }
-  }, [status, channel, personKey, viewParam, teamKey]);
+  }, [status, channel, personKey]);
   // Selecting a person opens the donut on their team's members; clearing the selection goes back to the top level.
   const atoms = overview.data?.contributions;
   useEffect(() => {
@@ -350,72 +362,46 @@ export default function SalesPeoplePerformancePage() {
 
   // The API only returns people with a positive YTD target, so every count, share and total below is theirs alone.
   const allPeople = overview.data?.people ?? [];
-  // The person on screen: a picked person, else a single entry of the Salesperson filter (2026-12-01): a role holder picked
-  // by name = their scope ("Ibrahim Garguom · Manager"), "Name (Personal)" = their own figures. A role holder opens on
-  // their scope.
+  // The leader on screen (2026-12-06): a single Team Leader / Manager / Director entry of the Salesperson filter
+  // ("Mustapha Shaddad · Director") = their whole scope. The filter is the only way in (no breadcrumb, no Personal toggle).
   const pickedScope = effectiveFilters.scopeKeys ?? [];
   const pickedPeople = effectiveFilters.salespersonKeys ?? [];
-  const singlePick = pickedScope.length + pickedPeople.length === 1;
-  const filterPerson = singlePick ? (pickedScope[0] ?? pickedPeople[0]) : null;
-  const filterView: HierarchyView | null = singlePick ? (pickedScope.length ? 'scope' : 'personal') : null;
-  const subjectKey = personKey ?? filterPerson;
-  const role = roleOf(hierarchy.data, subjectKey);
-  const view = effectiveView(role, viewParam ?? (personKey == null ? filterView : null));
-  const roleLevel = levelView(role, view);
-  const teamFocus = !roleLevel && personKey == null && teamKey
-    ? hierarchy.data?.roles.flatMap((r) => r.any.teams).find((t) => t.teamKey === teamKey) ?? null : null;
-  // Team tiers, Top people and everything below count only the people in the selected scope (role view or team).
-  const scopeKeys = roleLevel ? scopePersonKeys(roleLevel, anchorDate)
-    : teamFocus ? new Set(visibleMembers(teamFocus, anchorDate).map((m) => m.key)) : null;
+  const filterPerson = pickedScope.length + pickedPeople.length === 1 ? (pickedScope[0] ?? pickedPeople[0]) : null;
+  const role = roleOf(hierarchy.data, filterPerson);
+  const roleLevel = levelView(role, 'scope');
+  // Team tiers, Top people and everything below count the people in the leader's scope AND the leader (their role row),
+  // the same rule as the unfiltered view, where every role holder is one row.
+  const scopeKeys = roleLevel && role ? new Set([role.key, ...scopePersonKeys(roleLevel, anchorDate)]) : null;
   const people = scopeKeys ? allPeople.filter((p) => scopeKeys.has(p.key)) : allPeople;
   const roleOfPerson = (key: number) => roleOf(hierarchy.data, key);
   // A role holder's own figures (2026-12-01): the Personal row under their main row, never counted on its own.
   const personalRows = overview.data?.personalRows ?? [];
   const personalOf = (key: number) => personalRows.find((p) => p.key === key) ?? null;
-  // a row that IS someone's own figures (picked as "Name (Personal)"): tagged Personal, no role badge
-  const isPersonalView = (key: number) => overview.data?.views?.[key] === 'personal';
+  const isRoleRow = (key: number) => overview.data?.views?.[key] === 'scope';
+  // No double counting (2026-12-06): a role row's scope already holds the rows below it, so wherever rows are SUMMED
+  // (tier cards, pulse, MoM, trend) a role row adds only its own Personal figures; its tier and its count stay the scope's.
+  const counted = (p: SalesPersonPerformance) => (isRoleRow(p.key) ? countedFigures(p, personalOf(p.key)) : p);
+  const inactivePeople = people.filter((p) => p.inactive);
   const definitions = STATUS_ORDER.map((key) => overview.data?.statuses.find((d) => d.key === key))
     .filter((d): d is PeopleStatusDefinition => d != null);
   const label = (key: PeopleStatus) => definitions.find((d) => d.key === key)?.label ?? key;
   // Search by name, or by role ("manager", "director").
   const searched = people.filter((p) => filterPeople([p], null, null, search).length > 0 || matchesRoleSearch(roleOfPerson(p.key), search));
   const names = filterPeople(searched, status);
-  // Personal view of a role holder: their own figures (the Personal row); anyone else: their row.
-  const selected = roleLevel ? null
-    : (role && view === 'personal' ? personalOf(role.key) ?? allPeople.find((p) => p.key === role.key && isPersonalView(p.key)) : null)
-      ?? allPeople.find((p) => p.key === personKey) ?? null;
+  // A clicked row or Top person card: everything below follows that row.
+  const selected = people.find((p) => p.key === personKey) ?? null;
   const cohort = selected ? [selected] : names;
   const cohortKeys = new Set(cohort.map((p) => p.key));
   const months = people[0]?.months.map((m) => m.month) ?? [];
   const mixPeriod = months.includes(mixMonth) ? mixMonth : YTD;
   const mixPeriodLabel = mixPeriod === YTD ? `YTD 1 Jan – ${anchorDate}` : monthLabel(mixPeriod);
 
-  const chooseStatus = (next: PeopleStatus | null) => { setStatus(next); setPersonKey(null); setTeamKey(null); };
-  const choosePerson = (key: number) => {
-    setPersonKey((current) => (current === key ? null : key)); setViewParam(null); setTeamKey(null);
-  };
-  /** Open a person in a given view (the hierarchy breadcrumb and the team breakdown); null = their default view. */
-  const openPerson = (key: number, next: HierarchyView | null) => { setPersonKey(key); setViewParam(next); setTeamKey(null); setStatus(null); };
-  const openTeam = (key: string) => { setPersonKey(null); setViewParam(null); setTeamKey(key); setStatus(null); };
-  const clearPage = () => {
-    setStatus(null); setChannel(null); setSearch(''); setPersonKey(null); setDrill([]); setViewParam(null); setTeamKey(null);
-  };
-  const pickCrumb = (c: Crumb | null) => {
-    if (!c) { setPersonKey(null); setViewParam(null); setTeamKey(null); return; }
-    if (c.kind === 'Team' && c.teamKey) openTeam(c.teamKey);
-    else if (c.kind === 'Salesperson' && c.personKey != null) openPerson(c.personKey, 'personal');
-    else if (c.personKey != null) openPerson(c.personKey, c.kind === 'Director' ? 'director' : c.kind === 'Manager' ? 'manager' : 'team_leader');
-  };
-  const subjectName = subjectKey == null ? null : allPeople.find((p) => p.key === subjectKey)?.name ?? role?.name ?? `Salesperson ${subjectKey}`;
-  const crumbs = breadcrumb(hierarchy.data, {
-    personKey: roleLevel ? role?.key : null, level: roleLevel && role ? viewLevel(role, roleLevel) : null,
-    teamKey: teamFocus?.teamKey ?? null,
-    salesperson: !roleLevel && subjectKey != null && subjectName ? { key: subjectKey, name: subjectName } : null,
-  });
+  const chooseStatus = (next: PeopleStatus | null) => { setStatus(next); setPersonKey(null); };
+  const choosePerson = (key: number) => setPersonKey((current) => (current === key ? null : key));
+  const clearPage = () => { setStatus(null); setChannel(null); setSearch(''); setPersonKey(null); setDrill([]); };
   const chooseChannel = (next: DirectorChannel | null) => { setChannel(next); setPersonKey(null); setDrill([]); };
-  // A scope (role view or team) is its people, not the company total.
-  // A role view's total is the role's own scope (2026-12-01): its people list holds the role holder's scope row AND the
-  // team's people, so summing them would count the team twice. A team view is its people.
+  // A leader's total is their scope (2026-12-01): the people list holds the leader's role row AND the team's people, so
+  // summing them would count the team twice.
   const company: TotalFigures | undefined = roleLevel && roleLevel.scope.target != null && roleLevel.scope.status !== 'no_target'
     ? { ...roleLevel.scope, status: roleLevel.scope.status, fullYearTarget: roleLevel.scope.fullYearTarget ?? 0 }
     : scopeKeys ? undefined : overview.data?.company;
@@ -426,11 +412,11 @@ export default function SalesPeoplePerformancePage() {
   const tierPeople = status ? filterPeople(people, status) : people;
   // Team pulse: one person; a tier's people (not the company figure); else the company = the Tachometer YTD Value.
   const pulse = selected ? teamPulse([selected], monthsElapsed)
-    : status || !company ? teamPulse(tierPeople, monthsElapsed) : totalPulse(company, monthsElapsed);
-  const pulseTitle = selected ? `Pulse · ${selected.name}${role && view === 'personal' ? ' (Personal)' : ''}`
-    : roleLevel && role ? `Pulse · ${role.name} as ${roleLevel.level === 'Any' ? 'all roles' : roleLevel.level}`
-    : teamFocus ? `Pulse · ${teamFocus.teamName}`
+    : status || !company ? teamPulse(tierPeople.map(counted), monthsElapsed) : totalPulse(company, monthsElapsed);
+  const scopeTitle = roleLevel && role ? `${role.name} as ${roleLevel.level === 'Any' ? 'all roles' : roleLevel.level}` : null;
+  const pulseTitle = selected ? `Pulse · ${selected.name}`
     : status ? `Pulse · ${label(status)} (${tierPeople.length} ${tierPeople.length === 1 ? 'person' : 'people'})`
+    : scopeTitle ? `Pulse · ${scopeTitle}`
       : channel ? `Team pulse · ${channel} channel` : 'Team pulse';
   const toggleLine = (key: PeopleStatus) => setHiddenLines((current) => {
     const next = new Set(current);
@@ -462,12 +448,15 @@ export default function SalesPeoplePerformancePage() {
   // MoM performance: per month, achievement of the people in each (monthly) status.
   const momCohort = status && !selected ? searched : cohort;
   const momTiers = status && !selected ? definitions.filter((d) => d.key === status) : definitions;
-  const momRows = monthlyStatusPerformance(momCohort).map((m) => ({
+  const momRows = monthlyStatusPerformance(selected ? momCohort : momCohort.map(counted)).map((m) => ({
     month: m.month, label: monthLabel(m.month), statuses: m.statuses,
     ...Object.fromEntries(STATUS_ORDER.map((s) => [s, m.statuses[s].achievement])),
   }));
+  // a leader's whole scope (no tier / search narrowing): their role row IS the scope, vacant seats included
+  const leaderRow = role && !status && !search.trim() ? people.find((p) => p.key === role.key) : undefined;
+  const trendCohort = selected ? cohort : leaderRow ? [leaderRow] : cohort.map(counted);
   const trendPoints = months.map((m, i) => {
-    const sums = peopleSummary(cohort.map((p) => p.months[i]));
+    const sums = peopleSummary(trendCohort.map((p) => p.months[i]));
     return { label: monthLabel(m), actual: sums.actual, target: sums.target };
   });
   // With a person selected the donut shows everyone on the page (their team-mates included), with that person highlighted.
@@ -487,14 +476,48 @@ export default function SalesPeoplePerformancePage() {
   };
   // The details table: each main row, then (a role holder with their own target) their Personal row right under it.
   // personalOf = the main row it belongs to: every column sorts the pair by the main row's value, so they stay together.
-  type TableRow = { [K in keyof SalesPersonPerformance]: SalesPersonPerformance[K] } & { id: string; personal: boolean; parent: SalesPersonPerformance };
-  const personRows: TableRow[] = cohort.flatMap((p) => {
-    const main: TableRow = { ...p, id: String(p.key), personal: isPersonalView(p.key), parent: p };
-    const own = !selected && !main.personal ? personalOf(p.key) : null;
-    return own ? [main, { ...own, id: `${p.key}-personal`, personal: true, parent: p }] : [main];
+  type TableRow = { [K in keyof SalesPersonPerformance]: SalesPersonPerformance[K] } & {
+    id: string; personal: boolean; parent: SalesPersonPerformance; team: string; teamTip: string | null; groups: string[];
+    /** A Personal row's main row (text columns sort the pair by it). */
+    main?: TableRow;
+  };
+  const atomsOf = (keys: ReadonlySet<number>) => (atoms ?? []).filter((a) => keys.has(a.personKey));
+  /** Customer groups of the rows' target rows / sales in the period, the biggest first. */
+  const groupsOf = (keys: ReadonlySet<number>) => {
+    const sums = new Map<string, number>();
+    for (const a of atomsOf(keys)) {
+      if (a.revenue !== 0 || a.target !== 0) sums.set(a.segmentName, (sums.get(a.segmentName) ?? 0) + Math.abs(a.revenue) + Math.abs(a.target));
+    }
+    return [...sums].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([g]) => g);
+  };
+  const tableRow = (p: SalesPersonPerformance, main?: TableRow): TableRow => {
+    const personal = !!main;
+    const r = personal ? null : roleOfPerson(p.key);
+    const scope = r && isRoleRow(p.key) ? r : null;
+    // a Personal row: the team(s) of the person's own Salesperson target rows
+    const ownTeams = personal ? [...new Set(atomsOf(new Set([p.key])).filter((a) => a.target > 0).map((a) => a.teamName))] : [];
+    return {
+      ...p, parent: main?.parent ?? p, personal, main,
+      id: personal ? `${p.key}-personal` : String(p.key),
+      team: scope ? roleLevelsLabel(scope) : ownTeams.length ? ownTeams.join(', ') : p.teamName ?? '',
+      teamTip: scope ? scope.any.teams.map((t) => `${t.teamName} · ${viaLabel(t, scope)}`).join('\n') : null,
+      groups: groupsOf(scope ? new Set([p.key, ...scope.any.teams.flatMap((t) => t.members.map((m) => m.key))]) : new Set([p.key])),
+    };
+  };
+  // The details table: each main row, then (a role holder with their own target) their Personal row right under it. The
+  // picked leader's own role row comes first (2026-12-06).
+  const ordered = role ? [...cohort.filter((p) => p.key === role.key), ...cohort.filter((p) => p.key !== role.key)] : cohort;
+  const personRows: TableRow[] = ordered.flatMap((p) => {
+    const own = !selected && isRoleRow(p.key) ? personalOf(p.key) : null;
+    const main = tableRow(p);
+    return own ? [main, tableRow(own, main)] : [main];
   });
 
   const statusFilter = definitions.map((d) => ({ value: d.label, label: d.label }));
+  const activeFilter = [{ value: 'Active', label: 'Active' }, { value: 'Inactive', label: 'Inactive' }];
+  const text = (key: keyof TableRow, header: string, get: (r: TableRow) => string, render: (r: TableRow) => React.ReactNode): DataGridColumn<TableRow> => ({
+    key, header, render, rawValue: get, sortValue: (r) => get(r.main ?? r).toLocaleLowerCase(),
+  });
   // A Personal row sorts with its main row (the parent's value; ties keep the row order: main first).
   const money = (key: keyof TableRow, header: string, get: (r: SalesPersonPerformance) => number | null): DataGridColumn<TableRow> => ({
     key, header, align: 'right', render: (r) => formatCurrency(get(r)), rawValue: (r) => get(r) ?? '',
@@ -509,10 +532,18 @@ export default function SalesPeoplePerformancePage() {
   const detailColumns: DataGridColumn<TableRow>[] = [
     { key: 'name', header: 'Name', rawValue: (r) => (r.personal ? `${r.name} (Personal)` : r.name), sortValue: (r) => r.parent.name,
       render: (r) => (r.personal
-        ? <span className={r.id.endsWith('-personal') ? styles.personalName : undefined} data-testid={`personal-row-${r.key}`}>
-          {r.id.endsWith('-personal') && <span className={styles.personalConnector} aria-hidden>↳</span>}{r.name} <PersonalChip />
+        ? <span className={styles.personalName} data-testid={`personal-row-${r.key}`}>
+          <span className={styles.personalConnector} aria-hidden>↳</span>{r.name} <PersonalChip />
         </span>
-        : <>{r.name} <RoleBadge role={roleOfPerson(r.key)} /></>) },
+        : <>{r.name} <RoleBadge role={roleOfPerson(r.key)} />{r.inactive && <InactiveChip leftMonth={r.leftMonth} />}</>) },
+    text('team', 'Team', (r) => r.team, (r) => (r.teamTip
+      ? <span className={styles.hoverList} title={r.teamTip} data-testid={`team-roles-${r.key}`}>{r.team}</span>
+      : <span dir="auto">{r.team || '—'}</span>)),
+    text('groups', 'Customer group', (r) => r.groups.join(', '), (r) => (r.groups.length
+      ? <span title={r.groups.length > 1 ? r.groups.join('\n') : undefined} dir="auto">
+        {r.groups[0]}{r.groups.length > 1 && <span className={styles.moreChip}>+{r.groups.length - 1}</span>}
+      </span>
+      : '—')),
     money('actual', 'Actual value (YTD)', (r) => r.actual),
     money('target', 'YTD target', (r) => r.target),
     money('lastYear', 'Same period last year', (r) => r.lastYear),
@@ -521,15 +552,16 @@ export default function SalesPeoplePerformancePage() {
     ratio('achievement', 'Achievement', (r) => r.achievement, pct),
     { key: 'status', header: 'Tier', render: (r) => <StatusPill status={r.status} label={label(r.status)} />,
       rawValue: (r) => label(r.status), sortValue: (r) => STATUS_ORDER.indexOf(r.parent.status), filterOptions: statusFilter },
+    { key: 'inactive', header: 'Status', rawValue: (r) => (r.parent.inactive ? 'Inactive' : 'Active'),
+      sortValue: (r) => (r.parent.inactive ? 1 : 0), filterOptions: activeFilter,
+      render: (r) => <span className={r.parent.inactive ? styles.muted : undefined}>{r.parent.inactive ? 'Inactive' : 'Active'}</span> },
   ];
 
   const selectionParts = [
     channel && `Channel: ${channel}`,
     status && `Tier: ${label(status)}`,
     search.trim() && `Name contains: ${search.trim()}`,
-    selected && `Person: ${selected.name}${role && view === 'personal' ? ' (Personal)' : ''}`,
-    roleLevel && role && `Person: ${role.name} · View: ${roleLevel.level === 'Any' ? 'All roles' : `As ${roleLevel.level}`}`,
-    teamFocus && `Team: ${teamFocus.teamName}`,
+    selected && `Person: ${selected.name}`,
   ].filter((p): p is string => !!p);
 
   async function exportPdf(key: string, title: string, headers: string[], rows: string[][], extra: string[] = [],
@@ -562,9 +594,7 @@ export default function SalesPeoplePerformancePage() {
   const exportTrend = () => exportPdf('trend', 'Actual vs target by month', ['Month', 'Actual', 'Target'],
     trendPoints.map((p) => [p.label, formatCurrency(p.actual), formatCurrency(p.target)]));
 
-  const cohortCaption = selected ? selected.name : roleLevel && role ? `${role.name} as ${roleLevel.level === 'Any' ? 'all roles' : roleLevel.level} · ${headcount(cohort.length)}`
-    : teamFocus ? `${teamFocus.teamName} · ${headcount(cohort.length)}` : headcount(cohort.length);
-  const statusLabel = (s: PeopleStatus) => label(s);
+  const cohortCaption = selected ? selected.name : scopeTitle ? `${scopeTitle} · ${headcount(cohort.length)}` : headcount(cohort.length);
 
   return (
     <PermissionGuard pageKey="sales_people_performance">
@@ -623,9 +653,9 @@ export default function SalesPeoplePerformancePage() {
                   <span className={styles.muted}>YTD 1 Jan – {anchorDate}</span>
                 </SectionHeader>
                 <div className={styles.cards}>
-                  <TotalCard people={people} total={company} pressed={!status} dimmed={!!status} onPress={() => chooseStatus(null)} />
+                  <TotalCard people={people} total={company} inactive={inactivePeople} pressed={!status} dimmed={!!status} onPress={() => chooseStatus(null)} />
                   {definitions.map((d) => (
-                    <StatusCard key={d.key} definition={d} people={people.filter((p) => p.status === d.key)}
+                    <StatusCard key={d.key} definition={d} people={people.filter((p) => p.status === d.key)} counted={counted}
                       pressed={status === d.key} dimmed={!!status && status !== d.key}
                       onPress={() => chooseStatus(status === d.key ? null : d.key)} />
                   ))}
@@ -653,40 +683,13 @@ export default function SalesPeoplePerformancePage() {
                 </div>
               </section>
 
-              {/* Director -> Manager -> Team Leader -> Team -> Salesperson (2026-11-29). */}
-              {hierarchy.data?.available && (
-                <HierarchyNav crumbs={crumbs} hierarchy={hierarchy.data} anchorDate={anchorDate} onPick={pickCrumb} />
-              )}
-              {/* A role holder: Personal | As Manager toggle; the role view shows their scope (own quota counted once). */}
-              {role && (
-                <RoleHeader role={role} view={view} options={viewOptions(role)} statusLabel={statusLabel}
-                  onViewChange={(v) => { setPersonKey(role.key); setViewParam(v); }} onClear={clearPage}
-                  personal={view === 'personal' ? selected?.status ?? null : null} />
-              )}
-              {role && roleLevel && (
-                <RoleScope role={role} view={roleLevel} anchorDate={anchorDate} statusLabel={statusLabel}
-                  onPickPerson={(k) => openPerson(k, null)} onPickTeam={openTeam} />
-              )}
-              {teamFocus && (
-                <Card className={styles.banner} role="status" data-testid="team-focus">
-                  <strong dir="auto">Team: {teamFocus.teamName}</strong>
-                  <span className={styles.muted} dir="auto">
-                    {[teamFocus.leaderName && `Team Leader ${teamFocus.leaderName}`, teamFocus.managerName && `Manager ${teamFocus.managerName}`,
-                      teamFocus.directorName && `Director ${teamFocus.directorName}`].filter(Boolean).join(' · ')}
-                  </span>
-                  <span className={styles.personFigures}>
-                    {compact(teamFocus.actual)} <span className={styles.muted}>of YTD target {compact(teamFocus.target)}</span>
-                  </span>
-                  <Button variant="secondary" onClick={() => setTeamKey(null)}>Show everyone</Button>
-                </Card>
-              )}
-              {/* Selected person: everything below follows them. */}
-              {selected && !role && (
+              {/* A clicked row / Top person card: everything below follows it. */}
+              {selected && (
                 <Card className={styles.banner} style={{ borderInlineStart: `4px solid ${STATUS_COLOR[selected.status]}` }} role="status">
                   <strong>Selected: {selected.name}</strong>
                   <StatusPill status={selected.status} label={label(selected.status)} />
-                  <span className={styles.muted}>The charts and the details table follow this person.</span>
-                  <Button variant="secondary" onClick={() => setPersonKey(null)}>Show everyone</Button>
+                  <span className={styles.muted}>The charts and the details table follow this row.</span>
+                  <Button variant="secondary" onClick={() => setPersonKey(null)}>Clear selection</Button>
                 </Card>
               )}
 
@@ -910,7 +913,7 @@ export default function SalesPeoplePerformancePage() {
               <ChartPanel title={`Performance details · ${cohort.length}`} {...vh('promotion.salesPeople.details')}>
                 <DataGrid columns={detailColumns} rows={personRows} getRowId={(r) => r.id}
                   fileName="salesforce-performance-details" extraFilterParts={selectionParts}
-                  onRowClick={(r) => (r.id.endsWith('-personal') ? openPerson(r.key, 'personal') : choosePerson(r.key))} pageSize={25} />
+                  onRowClick={(r) => choosePerson(r.key)} pageSize={25} />
               </ChartPanel>
             </>
           )}

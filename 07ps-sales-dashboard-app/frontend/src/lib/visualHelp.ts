@@ -319,9 +319,16 @@ export const VISUAL_HELP = {
         + 'Behind target >90–<100% · On target 100–110% · Top performer >110%. '
         + 'B2B / B2C Directors are sales people like anyone else (headcount, tiers and their LYD sums): actual = the channel\'s YTD '
         + 'sales, target = their own Director target in sales_targets.xlsx (= the channel\'s Salesperson targets). Total sales '
-        + 'people LYD is the Tachometer YTD Value (the company, Salesperson targets only: never a director\'s target).',
+        + 'people LYD is the Tachometer YTD Value (the company, Salesperson targets only: never a director\'s target). '
+        + 'A Team Leader / Manager / Director is one row = their whole scope; in the tier cards\' LYD sums that row adds only '
+        + 'their own Personal figures (the scope holds the people below it), so nothing is counted twice. A leader picked in '
+        + 'the Salesperson filter counts as one of the people (Total = the people under them + them; LYD = their scope). '
+        + 'Inactive = left the company this year (Left in the structure file\'s Assignments): still counted, only flagged.',
     },
-    interactions: ['Click a tier card to filter the whole page to that tier (kept in the link)', 'Click it again, Total sales people or the chip × to show everyone'],
+    interactions: [
+      'Click a tier card to filter the whole page to that tier (kept in the link)', 'Click it again, Total sales people or the chip × to show everyone',
+      'Hover or click "incl. N inactive" for their names',
+    ],
   },
   'promotion.salesPeople.reconciliation': {
     help: {
@@ -351,9 +358,12 @@ export const VISUAL_HELP = {
     help: {
       definition: 'YTD actual, target, last year and variance for every person in the selection.',
       formula: ['Variance = Actual − YTD target', 'Variance % = (Actual − Target) ÷ Target', 'Achievement = Actual ÷ Target'],
-      notes: 'Same period last year = 1 Jan to the same date last year.',
+      notes: 'Same period last year = 1 Jan to the same date last year. A Team Leader / Manager / Director row is their whole '
+        + 'scope; the indented Personal row under it is their own Salesperson figures (a breakdown, never added again). '
+        + 'Team = the team at the end of the period (a role row: the role, hover for its teams). Customer group = the groups of '
+        + 'the targets and sales in the period (a role row: its whole scope). Status Inactive = left the company this year.',
     },
-    interactions: ['Click a row to select that person', ...GRID],
+    interactions: ['Click a row to select that person', 'Status column filter: Active / Inactive (blank = all)', ...GRID],
   },
   'promotion.salesPeople.statusMix': {
     help: {

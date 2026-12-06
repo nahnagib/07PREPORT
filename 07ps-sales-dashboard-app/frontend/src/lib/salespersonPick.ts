@@ -1,11 +1,11 @@
 import type { DimOption, RoleHolderOption, TachometerFilters } from './api';
 
 /**
- * The Salesperson filter's two kinds of entry (2026-12-01, docs/sales-targets-hierarchy-model.md):
- *   "Ibrahim Garguom · Manager"            value `scope:34`  -> filters.scopeKeys: their whole scope (every team they hold
- *                                                               a role on, point in time), on every page;
- *   "Ibrahim Garguom (Personal)"            value `34`        -> filters.salespersonKeys: their own figures only.
- * A plain salesperson keeps one entry (value = their key). Both entries of a role holder are found by their name.
+ * The Salesperson filter (2026-12-06, docs/sales-targets-hierarchy-model.md): one entry per person.
+ *   "Ibrahim Garguom · Manager"   value `scope:34`  -> filters.scopeKeys: a Team Leader / Manager / Director = their whole
+ *                                                     scope (every team they hold a role on, point in time), on every page;
+ *   "Nour"                        value `33`        -> filters.salespersonKeys: a plain salesperson.
+ * A role holder's own figures are only the Personal row of the People table (the "Name (Personal)" entry is gone).
  */
 export const SCOPE_PREFIX = 'scope:';
 
@@ -15,20 +15,28 @@ export function roleLabel(role: Pick<RoleHolderOption, 'levels'>): string {
   return [...role.levels].reverse().map((l) => l.level).join(', ');
 }
 
-/** The Salesperson filter's options: every role holder's scope entry, then everyone with "(Personal)" for role holders. */
+/** The Salesperson filter's options in name order: a role holder once, by their role; everyone else by name. */
 export function salespersonOptions(salespersons: DimOption[], roles: RoleHolderOption[]): { value: string; label: string }[] {
   const roleOf = new Map(roles.map((r) => [r.salesperson_key, r]));
-  const out: { value: string; label: string; sort: string }[] = [];
-  for (const r of roles) {
-    out.push({ value: `${SCOPE_PREFIX}${r.salesperson_key}`, label: `${r.salesperson_name} · ${roleLabel(r)}`, sort: `${r.salesperson_name}\u0000` });
-  }
+  const out = roles.map((r) => ({ value: `${SCOPE_PREFIX}${r.salesperson_key}`, label: `${r.salesperson_name} · ${roleLabel(r)}` }));
   for (const o of salespersons) {
     const key = Number(o.salesperson_key);
-    const name = String(o.salesperson_name);
-    out.push({ value: String(key), label: roleOf.has(key) ? `${name} (Personal)` : name, sort: `${name}\u0001` });
+    if (!roleOf.has(key)) out.push({ value: String(key), label: String(o.salesperson_name) });
   }
-  // a role holder's two entries side by side, in name order
-  return out.sort((a, b) => a.sort.localeCompare(b.sort)).map(({ value, label }) => ({ value, label }));
+  return out.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** Older state that picked a role holder by their own key (the removed "Name (Personal)" entry) becomes their scope
+ * entry; null = nothing to change. */
+export function foldRolePicks<T extends Pick<TachometerFilters, 'salespersonKeys' | 'scopeKeys'>>(filters: T, roles: RoleHolderOption[]): T | null {
+  const roleKeys = new Set(roles.map((r) => r.salesperson_key));
+  const moved = (filters.salespersonKeys ?? []).filter((k) => roleKeys.has(k));
+  if (!moved.length) return null;
+  return {
+    ...filters,
+    salespersonKeys: (filters.salespersonKeys ?? []).filter((k) => !roleKeys.has(k)),
+    scopeKeys: [...new Set([...(filters.scopeKeys ?? []), ...moved])],
+  };
 }
 
 /** The Select's value for the current filters. */

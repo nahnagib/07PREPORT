@@ -1,5 +1,6 @@
 'use client';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { foldRolePicks } from '../lib/salespersonPick';
 import { fetchFilterOptions, fetchRefreshStatus, type DimOption, type FilterOptionsResponse, type RoleHolderOption, type TachometerFilters } from '../lib/api';
 import { useAuth } from '../lib/AuthProvider';
 import { NAV_ITEMS } from '../lib/navItems';
@@ -209,6 +210,9 @@ export function FilterProvider({ children }: { children: React.ReactNode }) {
           if (!isSalesperson) {
             const dims = ['companyKeys', 'segmentKeys', 'channelKeys', 'salesTeamKeys', 'salespersonKeys', 'customerKeys'] as const;
             setFilters((prev) => {
+              // a role holder picked by their own key (the removed "Name (Personal)" entry) = their scope (2026-12-06)
+              const folded = foldRolePicks(prev, res.roles ?? []);
+              if (folded) return folded;
               if (dims.every((d) => sameKeys(prev[d], res.filters[d]))) return prev;
               const next = { ...prev };
               for (const d of dims) {
