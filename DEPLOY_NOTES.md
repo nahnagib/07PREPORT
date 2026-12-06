@@ -1,3 +1,20 @@
+# Deploy notes: People leader view + Product Development cancellation reasons (2026-12-06)
+
+1. Back up the database. Apply **0085_pdt_cancellation_reasons.sql** (additive, idempotent; undo:
+   `data/warehouse/down/0085_pdt_cancellation_reasons_down.sql`) **after 0084**. It renames the status Canceled ->
+   Cancelled in place, adds the `cancel_reason` list (8 seeded reasons, "Other" built in) and
+   `pdt_product.cancel_reason_id` / `cancel_note`; existing cancelled products get a matched reason or "Other" + their old
+   free-text reason as the note (its SELECTs print the counts; local copy: 0 cancelled products, so 0 / 0).
+2. Rebuild and restart **backend** and **frontend**. No ETL change, no new input file.
+- People / Salesforce Performance: the Salesperson filter lists a Team Leader / Manager / Director once (their scope;
+  the "Name (Personal)" entry, the Everyone / Director chips, the breadcrumb and the Personal toggle are gone). A picked
+  leader is the first row and counts as one of the people. New: Team and Customer group columns, Status (Active /
+  Inactive = left this year, from dim_salesperson Left / LeftMonth) with an Inactive tag and the "incl. N inactive" line.
+- Product Development: Cancelled needs a reason; "Cancelled by reason" replaces the launch roadmap; the heatmap is now
+  the "Launch calendar" (coloured toggles + legend), right under "Where we stand".
+
+---
+
 # Deploy notes: Product Development fixes (2026-12-01, "Development - FIX")
 
 1. Back up the database. Apply **0084_pdt_status_start_date.sql** (additive, idempotent; undo:

@@ -45,6 +45,10 @@ const UPDATE_COLUMNS = ['Update date', 'Product code', 'Readiness %', 'Progress 
 const COL_STATUS = 'Status';
 const COL_STATUS_OLD = 'Health';
 const COL_START = 'Start date';
+/** Optional Products columns (2026-12-06): the reason of a Cancelled product (matched by name to Admin > Cancellation
+ * reasons, any case; unknown = "Other" with the text kept in the note, and a warning) and its note. */
+const COL_CANCEL_REASON = 'Cancellation reason';
+const COL_CANCEL_NOTE = 'Cancellation note';
 /** The template's Products columns: the required ones with Status and Start date where Health / Project type were. */
 const TEMPLATE_PRODUCT_COLUMNS = ['Code', 'Product name', 'Family', 'Subfamily', 'Description', 'Pipeline stage', COL_STATUS, 'Priority', 'Owner', 'Readiness %', COL_START, 'Target launch date', 'Actual launch date', 'Next step', 'Next step due', 'Comment', 'Last updated', 'Updated by'] as const;
 const BLOCKER_COLUMNS = ['ID', 'Product code', 'Type', 'Title', 'Required action / decision', 'Owner', 'Raised on', 'Due date', 'Status', 'Resolution note', 'Resolved date'] as const;
@@ -67,18 +71,50 @@ const BUILTIN_STAGE_LABEL: Record<StageCode, string> = { IDEA: 'Idea', RESEARCH:
 const STAGE_ALIASES: Record<string, StageCode> = { 'launch ready': 'LAUNCH_READY' };
 let STAGE_LABEL: Record<StageCode, string> = { ...BUILTIN_STAGE_LABEL };
 /** Status labels (the Status list; old Health values "On track" / "At risk" match case-insensitively). */
-let HEALTH_LABEL: Record<HealthCode, string> = { ON_TRACK: 'On Track', AT_RISK: 'At Risk', BLOCKED: 'Blocked', CANCELED: 'Canceled' };
-const STATUS_ALIASES: Record<string, HealthCode> = { 'need attention': 'AT_RISK', cancelled: 'CANCELED' };
+let HEALTH_LABEL: Record<HealthCode, string> = { ON_TRACK: 'On Track', AT_RISK: 'At Risk', BLOCKED: 'Blocked', CANCELLED: 'Cancelled' };
+// "Canceled" (one L, before 2026-12-06) still imports as Cancelled
+const STATUS_ALIASES: Record<string, HealthCode> = { 'need attention': 'AT_RISK', canceled: 'CANCELLED' };
 /** Statuses the file can set by hand (an automatic one, On Track / At Risk, is never stored: the rule computes it). */
 const AUTO_FROM_FILE = new Set(['ON_TRACK', 'AT_RISK']);
 
 /** Loads the live stage and status labels (stages / statuses added by an admin import too). */
 export async function setImportLists(db: Db = pool): Promise<void> {
-  const r = await rows<{ list_key: string; code: string; label: string }>(db, "SELECT list_key, code, label FROM pdt_dropdown_value WHERE list_key IN ('stage', 'status') AND code IS NOT NULL ORDER BY sort_order");
+  const r = await rows<{ value_id: number; list_key: string; code: string; label: string; is_active: number }>(db,
+    "SELECT value_id, list_key, code, label, is_active FROM pdt_dropdown_value WHERE list_key IN ('stage', 'status', 'cancel_reason') AND code IS NOT NULL ORDER BY sort_order");
   const stages = r.filter((x) => x.list_key === 'stage');
   const statuses = r.filter((x) => x.list_key === 'status');
   if (stages.length) STAGE_LABEL = Object.fromEntries(stages.map((x) => [x.code, x.label]));
   if (statuses.length) HEALTH_LABEL = Object.fromEntries(statuses.map((x) => [x.code, x.label]));
+  CANCEL_REASONS = r.filter((x) => x.list_key === 'cancel_reason').map((x) => ({ valueId: x.value_id, code: x.code, label: x.label, active: Boolean(x.is_active) }));
+}
+
+/** The cancellation reasons list (setImportLists). */
+export interface CancelReasonItem { valueId: number; code: string; label: string; active: boolean }
+let CANCEL_REASONS: CancelReasonItem[] = [];
+
+/**
+ * The reason a Cancelled product gets from the file (2026-12-06). `fileReason` / `fileNote`: undefined = the file has no
+ * such column, null = blank. A blank reason keeps the product's current one (else "Other"); a name of the list (any case,
+ * or its code) is that reason -- a deactivated one only when the product already has it; anything else is "Other" with
+ * the text kept in the note. `warning` = what the preview tells (the import still goes through).
+ */
+export function resolveCancelReason(fileReason: string | null | undefined, fileNote: string | null | undefined,
+  current: { reasonId: number | null; note: string | null } | null, reasons: CancelReasonItem[]):
+  { reasonId: number | null; note: string | null; warning?: string } {
+  const other = reasons.find((x) => x.code === 'OTHER') ?? null;
+  const note = (text: string | null | undefined) => (text ? text.slice(0, 500) : null);
+  const toOther = (warning: string, text: string | null) => ({ reasonId: other?.valueId ?? null, note: note(text), warning });
+  if (!fileReason) {
+    if (current?.reasonId) return { reasonId: current.reasonId, note: fileNote === undefined ? current.note : note(fileNote) };
+    return toOther('No cancellation reason: set to "Other".', fileNote ?? null);
+  }
+  const k = fileReason.trim().toLowerCase().replace(/\s+/g, ' ');
+  const hit = reasons.find((x) => x.label.toLowerCase().replace(/\s+/g, ' ') === k || x.code.toLowerCase() === k.replace(/ /g, '_'));
+  const withText = [fileReason, fileNote].filter(Boolean).join(' · ');
+  if (!hit) return toOther(`"${fileReason}" is not in the Cancellation reasons list: set to "Other", the text is kept in the note.`, withText);
+  if (!hit.active && hit.valueId !== current?.reasonId) return toOther(`"${hit.label}" is deactivated: set to "Other", the text is kept in the note.`, withText);
+  const sameReason = hit.valueId === current?.reasonId;
+  return { reasonId: hit.valueId, note: fileNote === undefined ? (sameReason ? current?.note ?? null : null) : note(fileNote) };
 }
 const PRIORITY_LABEL: Record<PriorityCode, string> = { HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low' };
 const KIND_LABEL: Record<BlockerKind, string> = { BLOCKER: 'Blocker', DECISION: 'Decision needed' };
@@ -157,7 +193,7 @@ export interface ProductRow {
   brand: string;
   description: string | null;
   stage: StageCode;
-  /** A manual status from the file's Status (or old Health) column: Blocked / Canceled / an added one. On Track and At
+  /** A manual status from the file's Status (or old Health) column: Blocked / Cancelled / an added one. On Track and At
    * Risk are automatic, so they never set anything (null). */
   health: HealthCode | null;
   priority: PriorityCode | null;
@@ -165,6 +201,9 @@ export interface ProductRow {
   readinessPct: number | null;
   /** undefined = the file has no Start date column (the product keeps its date). */
   startDate?: string | null;
+  /** Cancelled products (2026-12-06): the reason as typed and the note; undefined = no such column in the file. */
+  cancelReason?: string | null;
+  cancelNote?: string | null;
   targetLaunch: string | null;
   actualLaunch: string | null;
   nextStep: string | null;
@@ -300,6 +339,8 @@ export async function parseWorkbook(buffer: Buffer): Promise<Parsed> {
       const statusCol = h.get(COL_STATUS.toLowerCase()) ?? h.get(COL_STATUS_OLD.toLowerCase());
       const statusName = h.has(COL_STATUS.toLowerCase()) ? COL_STATUS : COL_STATUS_OLD;
       const startCol = h.get(COL_START.toLowerCase());
+      const reasonCol = h.get(COL_CANCEL_REASON.toLowerCase());
+      const noteCol = h.get(COL_CANCEL_NOTE.toLowerCase());
       const S = SHEETS.products;
       for (const { r, i } of dataRows(products, (x) => str(c(x, 'Code')) !== null || str(c(x, 'Product name')) !== null)) {
         const before = errors.length;
@@ -338,6 +379,8 @@ export async function parseWorkbook(buffer: Buffer): Promise<Parsed> {
           stage: stage ?? Object.keys(STAGE_LABEL)[0], health: health && !AUTO_FROM_FILE.has(health) ? health : null, priority: priority ?? null, owner: longText('Owner', 150),
           readinessPct: readiness !== null && Number.isNaN(readiness) ? null : readiness,
           ...(startCol ? { startDate: start ?? null } : {}),
+          ...(reasonCol ? { cancelReason: str(r.getCell(reasonCol).value)?.slice(0, 500) ?? null } : {}),
+          ...(noteCol ? { cancelNote: str(r.getCell(noteCol).value)?.slice(0, 500) ?? null } : {}),
           targetLaunch: dates['Target launch date'], actualLaunch: dates['Actual launch date'],
           nextStep: longText('Next step', 300), nextStepDue: dates['Next step due'], comment: longText('Comment', 5000),
           lastEditedOn: dates['Last updated'], updatedByName: longText('Updated by', 150),
@@ -444,6 +487,8 @@ interface DbProduct {
   priority: PriorityCode | null;
   owner_name: string | null;
   readiness_pct: number | null;
+  cancel_reason_id: number | null;
+  cancel_note: string | null;
   start_date: unknown;
   target_launch: unknown;
   actual_launch: unknown;
@@ -458,7 +503,7 @@ async function dbProducts(db: Db): Promise<DbProduct[]> {
   return rows<DbProduct>(
     db,
     `SELECT p.product_id, p.code, p.name, f.label AS family, p.subfamily, p.brand, p.description, st.code AS stage, p.stage_id, h.code AS health, pr.code AS priority,
-            p.owner_name, p.readiness_pct, p.start_date, p.target_launch, p.actual_launch, p.next_step, p.next_step_due, p.comment,
+            p.owner_name, p.readiness_pct, p.cancel_reason_id, p.cancel_note, p.start_date, p.target_launch, p.actual_launch, p.next_step, p.next_step_due, p.comment,
             p.last_edited_on, p.updated_by_name
        FROM pdt_product p
        JOIN pdt_dropdown_value st ON st.value_id = p.stage_id
@@ -525,6 +570,8 @@ export interface Preview {
     families: { inFile: number; new: number; changed: number };
   };
   errors: ImportError[];
+  /** Imported anyway, but worth a look (2026-12-06: a cancellation reason set to "Other"). */
+  warnings: ImportError[];
   products: PreviewProduct[];
   missingFromFile: { code: string; name: string }[];
   /** Products the import will set to Blocked because they have an open Blocker. */
@@ -536,6 +583,8 @@ export interface Preview {
 
 interface Plan {
   parsed: Parsed;
+  /** code -> the cancellation reason a product cancelled after the import gets (resolveCancelReason). */
+  cancelReasons: Map<string, { reasonId: number | null; note: string | null }>;
   preview: Preview;
   existing: Map<string, DbProduct>;
   familyIds: Map<string, number>;
@@ -625,19 +674,33 @@ async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Pr
     if (d.kind === 'BLOCKER' && (d.status === 'OPEN' || d.status === 'IN_PROGRESS')) openBlockerCodes.add(d.code.toUpperCase());
   }
 
+  // Cancelled after the import (the file's Cancelled, or a blank Status on a cancelled product): its reason (2026-12-06).
+  const warnings: ImportError[] = [];
+  const cancelReasons = new Map<string, { reasonId: number | null; note: string | null }>();
+  for (const p of parsed.products) {
+    const d = p.code ? existing.get(p.code) : undefined;
+    if (!p.code || !(p.health === 'CANCELLED' || (p.health === null && d?.health === 'CANCELLED'))) continue;
+    const current = d?.health === 'CANCELLED' ? { reasonId: d.cancel_reason_id, note: d.cancel_note } : null;
+    const r = resolveCancelReason(p.cancelReason, p.cancelNote, current, CANCEL_REASONS);
+    if (r.warning) warnings.push({ sheet: SHEETS.products, row: p.row, field: COL_CANCEL_REASON, code: 'product.cancelReasonOther', message: `${p.code}: ${r.warning}` });
+    cancelReasons.set(p.code, { reasonId: r.reasonId, note: r.note });
+  }
+
   // Products: new / changed / unchanged, Blocked needs an open Blocker.
   const products: PreviewProduct[] = [];
   const healthForced: string[] = [];
   let stageChanges = 0;
   for (const p of parsed.products) {
     if (!p.code) continue;
-    // Blocked / Canceled are manual statuses (2026-12-01): no Blocker needed, an open Blocker forces nothing.
+    // Blocked / Cancelled are manual statuses (2026-12-01): no Blocker needed, an open Blocker forces nothing.
     const d = existing.get(p.code);
     if (!d) {
       products.push({ code: p.code, name: p.name, action: 'new', fields: [], stageFrom: null, stageTo: p.stage });
       continue;
     }
     const fields = changedFields(p, d);
+    const reason = cancelReasons.get(p.code);
+    if (reason && (reason.reasonId !== d.cancel_reason_id || reason.note !== (d.cancel_note ?? null))) fields.push(COL_CANCEL_REASON);
     if (d.stage !== p.stage) stageChanges += 1;
     products.push({ code: p.code, name: p.name, action: fields.length ? 'changed' : 'unchanged', fields, stageFrom: d.stage, stageTo: p.stage });
   }
@@ -699,13 +762,14 @@ async function plan(buffer: Buffer, fileName: string, db: Db, today: string): Pr
       families: { inFile: parsed.families.length, new: famNew, changed: famChanged },
     },
     errors: sorted,
+    warnings,
     products,
     missingFromFile: existingList.filter((d) => !fileCodes.has(d.code.toUpperCase())).map((d) => ({ code: d.code, name: d.name })).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })),
     healthForced,
     whereWeStand,
     canConfirm: sorted.length === 0,
   };
-  return { parsed, preview, existing, familyIds, dbBlockers: new Map([...dbBlockers].map(([k, v]) => [k, { blocker_id: v.blocker_id, product_id: v.product_id }])), newUpdates };
+  return { parsed, cancelReasons, preview, existing, familyIds, dbBlockers: new Map([...dbBlockers].map(([k, v]) => [k, { blocker_id: v.blocker_id, product_id: v.product_id }])), newUpdates };
 }
 
 export async function previewImport(buffer: Buffer, fileName: string, today = businessToday()): Promise<Preview> {
@@ -724,7 +788,7 @@ export async function confirmImport(buffer: Buffer, fileName: string, expectedSh
     throw fail('import.fileChanged', 'This is not the file you previewed. Upload it again and check the preview before confirming.', 'file');
   }
   const result = await inTransaction(async (conn) => {
-    const { parsed, preview, existing, familyIds, dbBlockers, newUpdates } = await plan(buffer, fileName, conn, today);
+    const { parsed, cancelReasons, preview, existing, familyIds, dbBlockers, newUpdates } = await plan(buffer, fileName, conn, today);
     if (!preview.canConfirm) throw fail('import.hasErrors', `The file has ${preview.errors.length} error(s). Fix them in Excel and upload it again.`, 'file');
 
     // 1. Families from the Lists sheet.
@@ -757,17 +821,21 @@ export async function confirmImport(buffer: Buffer, fileName: string, expectedSh
         p.readinessPct, p.targetLaunch, p.actualLaunch,
         p.nextStep, p.nextStepDue, p.comment, p.lastEditedOn, p.updatedByName,
       ];
-      // a manual status from the file (Blocked / Canceled / added): set as the override; blank / automatic keeps the product's
+      // a manual status from the file (Blocked / Cancelled / added): set as the override; blank / automatic keeps the product's
       const overrideId = p.health ? await codeId(conn, 'status', p.health) : null;
+      // a product cancelled after the import: its reason (resolveCancelReason); another manual status clears it
+      const cancel = cancelReasons.get(p.code) ?? null;
       const d = existing.get(p.code);
       if (!d) {
         const { insertId } = await exec(
           conn,
           `INSERT INTO pdt_product (code, name, family_id, subfamily, brand, description, owner_user_id, owner_name, priority_id, stage_id, readiness_pct,
                                     target_launch, actual_launch, next_step, next_step_due, comment, last_edited_on, updated_by_name,
-                                    stage_since, created_by, updated_by, start_date, status_override_id, status_override_by, status_override_by_name, status_override_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? IS NULL, NULL, UTC_TIMESTAMP()))`,
-          [p.code, ...values, today, uid, uid, p.startDate ?? null, overrideId, overrideId ? uid : null, overrideId ? 'Excel import' : null, overrideId],
+                                    stage_since, created_by, updated_by, start_date, status_override_id, status_override_by, status_override_by_name, status_override_at,
+                                    cancel_reason_id, cancel_note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? IS NULL, NULL, UTC_TIMESTAMP()), ?, ?)`,
+          [p.code, ...values, today, uid, uid, p.startDate ?? null, overrideId, overrideId ? uid : null, overrideId ? 'Excel import' : null, overrideId,
+            cancel?.reasonId ?? null, cancel?.note ?? null],
         );
         await exec(conn, 'INSERT INTO pdt_stage_history (product_id, from_stage_id, to_stage_id, changed_on, changed_by, comment) VALUES (?, NULL, ?, ?, ?, ?)', [insertId, await codeId(conn, 'stage', p.stage), today, uid, IMPORT_COMMENT]);
         ids.set(p.code, insertId);
@@ -783,10 +851,13 @@ export async function confirmImport(buffer: Buffer, fileName: string, expectedSh
                   status_override_by = IF(? IS NULL OR status_override_id <=> ?, status_override_by, ?),
                   status_override_by_name = IF(? IS NULL OR status_override_id <=> ?, status_override_by_name, 'Excel import'),
                   status_override_at = IF(? IS NULL OR status_override_id <=> ?, status_override_at, UTC_TIMESTAMP()),
-                  status_override_id = COALESCE(?, status_override_id)
+                  status_override_id = COALESCE(?, status_override_id),
+                  cancel_reason_id = IF(?, ?, IF(? IS NULL, cancel_reason_id, NULL)),
+                  cancel_note = IF(?, ?, IF(? IS NULL, cancel_note, NULL))
             WHERE product_id = ?`,
           [...values, stageChanged ? 1 : 0, today, uid, p.startDate !== undefined ? 1 : 0, p.startDate ?? null,
-            overrideId, overrideId, uid, overrideId, overrideId, overrideId, overrideId, overrideId, d.product_id],
+            overrideId, overrideId, uid, overrideId, overrideId, overrideId, overrideId, overrideId,
+            cancel ? 1 : 0, cancel?.reasonId ?? null, overrideId, cancel ? 1 : 0, cancel?.note ?? null, overrideId, d.product_id],
         );
         if (stageChanged) {
           await exec(conn, 'INSERT INTO pdt_stage_history (product_id, from_stage_id, to_stage_id, changed_on, changed_by, comment) VALUES (?, ?, ?, ?, ?, ?)', [d.product_id, d.stage_id, await codeId(conn, 'stage', p.stage), today, uid, IMPORT_COMMENT]);
@@ -890,8 +961,10 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
     ['Blockers & decisions', 'Upsert by ID. Resolved needs a resolution note and the resolved date.'],
     ['Readiness %', '0% to 100% (45% or 0.45).'],
     ['Brand', 'Products › Brand (last column): pick from Lists › Brand (Admin › Product Development Settings › Brands). Blank = Unassigned.'],
-    ['Status', 'Automatic: On Track / At Risk from Start date, Target launch date and the stage. Type Blocked or Canceled (or an added status) to set it by hand; blank or On Track / At Risk keeps the automatic one. Older files: the "Health" column is read the same way.'],
+    ['Status', 'Automatic: On Track / At Risk from Start date, Target launch date and the stage. Type Blocked or Cancelled (or an added status) to set it by hand; blank or On Track / At Risk keeps the automatic one. Older files: the "Health" column is read the same way.'],
     ['Start date', 'When development started (dd/mm/yyyy). Without it the status is "Not set".'],
+    [COL_CANCEL_REASON, 'Cancelled products only: pick from Lists › Cancellation reason (Admin › Product Development Settings › Cancellation reasons). A name not in the list imports as "Other" with the text kept in the note. Older files without the column: "Other".'],
+    [COL_CANCEL_NOTE, 'Optional details about the cancellation.'],
   ]);
   readme.getColumn(1).width = 24;
   readme.getColumn(2).width = 110;
@@ -905,7 +978,7 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
     return ws;
   };
   await setImportLists();
-  const P = sheet(SHEETS.products, [...TEMPLATE_PRODUCT_COLUMNS, 'Days to launch', 'Flag', PRODUCT_BRAND].map((h) => [h, h === 'Description' || h === 'Comment' ? 40 : h === 'Product name' ? 28 : 16] as [string, number]), [11, 12, 13, 15, 17], [10]);
+  const P = sheet(SHEETS.products, [...TEMPLATE_PRODUCT_COLUMNS, 'Days to launch', 'Flag', PRODUCT_BRAND, COL_CANCEL_REASON, COL_CANCEL_NOTE].map((h) => [h, h === 'Description' || h === 'Comment' ? 40 : h === 'Product name' ? 28 : 16] as [string, number]), [11, 12, 13, 15, 17], [10]);
   for (const p of products) {
     const m = more.get(p.code);
     const flag = productFlag(p, open.get(p.productId) ?? 0, today, settings);
@@ -918,6 +991,7 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
       p.launched || !p.targetLaunch ? null : daysBetween(today, p.targetLaunch),
       flag ? FLAG_LABEL[flag] : null,
       p.brand === UNASSIGNED_BRAND ? null : p.brand,
+      p.cancelReason ?? null, p.cancelNote ?? null,
     ]);
   }
   const U = sheet(SHEETS.updates, [['Update date', 13], ['Product code', 12], ['Product name (auto)', 28], [COL_STATUS, 11], ['Readiness %', 11], ['Progress summary', 50], ['Next step', 30], ['Next step due', 13], ['Updated by', 18]], [1, 8], [5]);
@@ -930,7 +1004,7 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
     const overdue = (b.status === 'OPEN' || b.status === 'IN_PROGRESS') && b.dueDate < today;
     B.addRow([b.externalId, p.code, p.name, KIND_LABEL[b.kind], b.title, b.requiredAction, b.ownerName, asDate(b.raisedOn), asDate(b.dueDate), STATUS_LABEL[b.status], b.resolutionNote, asDate(b.resolvedAt), overdue ? 'OVERDUE' : null]);
   }
-  const L = sheet(SHEETS.lists, [['Stage', 14], [COL_STATUS, 11], ['Priority', 10], ['Blocker type', 16], ['Blocker status', 14], ['Owners (type names)', 22], [LIST_FAMILY, 30], [LIST_FAMILY_DESC, 90], [PRODUCT_BRAND, 20]], []);
+  const L = sheet(SHEETS.lists, [['Stage', 14], [COL_STATUS, 11], ['Priority', 10], ['Blocker type', 16], ['Blocker status', 14], ['Owners (type names)', 22], [LIST_FAMILY, 30], [LIST_FAMILY_DESC, 90], [PRODUCT_BRAND, 20], [COL_CANCEL_REASON, 34]], []);
   const fams = dropdowns.filter((d) => d.list_key === 'family' && d.is_active);
   const owners = [...new Set(products.map((p) => p.ownerName).filter((o): o is string => Boolean(o)))].sort();
   const brands = dropdowns.filter((d) => d.list_key === 'brand' && d.is_active).map((d) => d.label);
@@ -938,6 +1012,7 @@ export async function exportWorkbook(today = businessToday()): Promise<Buffer> {
     dropdowns.filter((d) => d.list_key === 'stage' && d.is_active).map((d) => d.label), dropdowns.filter((d) => d.list_key === 'status' && d.is_active).map((d) => d.label),
     PRIORITIES.map((p) => PRIORITY_LABEL[p]),
     ['Blocker', 'Decision needed'], BLOCKER_STATUSES.map((s) => STATUS_LABEL[s]), owners, fams.map((f) => f.label), fams.map((f) => f.description ?? ''), brands,
+    dropdowns.filter((d) => d.list_key === 'cancel_reason' && d.is_active).map((d) => d.label),
   ];
   const n = Math.max(...cols.map((c) => c.length));
   for (let i = 0; i < n; i += 1) L.addRow(cols.map((c) => c[i] ?? null));

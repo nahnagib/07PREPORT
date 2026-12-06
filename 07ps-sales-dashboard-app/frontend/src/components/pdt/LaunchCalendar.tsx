@@ -4,7 +4,8 @@ import type { HeatmapCell } from '../../lib/pdt/api';
 import s from './Pdt.module.css';
 
 /**
- * The launch heatmap (2026-12-01, replaces "Launches by year"): rows = years, columns = months (or quarters), cell
+ * The launch calendar (2026-12-01 as the "launch heatmap", replacing "Launches by year"; renamed 2026-12-06): rows = years,
+ * columns = months (or quarters), cell
  * colour = number of launches (one hue per kind, light -> dark: green = launched on the actual date, accent blue =
  * planned on the target date). "All" splits each cell: launched solid on the left, planned hatched on the right. A red
  * corner marks planned launches whose target date has passed; the current month is outlined. Row and column totals; hover
@@ -19,7 +20,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 /** Shade of a count against the busiest cell (5 steps, never the full ink so the count stays readable). */
 const shade = (n: number, max: number) => (n <= 0 || max <= 0 ? 0 : 18 + Math.round((Math.min(n, max) / max) * 4) * 12);
 
-export function LaunchHeatmap({ years, today, names, onPick, kind, grain }: {
+export function LaunchCalendar({ years, today, names, onPick, kind, grain }: {
   years: { year: number; cells: HeatmapCell[] }[];
   today: string;
   names: Map<string, string>;
@@ -62,7 +63,7 @@ export function LaunchHeatmap({ years, today, names, onPick, kind, grain }: {
 
   return (
     <div className={s.tableWrap} style={{ margin: 0 }}>
-      <table className={s.heatmap} data-testid="pdt-heatmap" aria-label="Launches by year and month">
+      <table className={s.heatmap} data-testid="pdt-calendar" aria-label="Launches by year and month">
         <thead>
           <tr><th scope="col">Year</th>{cols.map((c) => <th key={c.label} scope="col">{c.label}</th>)}<th scope="col">Total</th></tr>
         </thead>
@@ -103,7 +104,7 @@ export function LaunchHeatmap({ years, today, names, onPick, kind, grain }: {
           <tr className={s.totalRow}>
             <th scope="row">Total</th>
             {colTotals.map((n, i) => <td key={cols[i].label}>{n || <span className={s.muted}>·</span>}</td>)}
-            <td data-testid="pdt-heatmap-total">{total}</td>
+            <td data-testid="pdt-calendar-total">{total}</td>
           </tr>
         </tbody>
       </table>

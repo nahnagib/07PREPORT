@@ -8,20 +8,24 @@ import { BASE } from '../../lib/pdp/api';
 import { TRACKER, trackerCall, type DropdownValue, type Settings } from '../../lib/pdt/api';
 import s from './Pdt.module.css';
 
-/** The admin lists (2026-12-01): stages, statuses, families and brands can be added; priority is fixed. */
+/** The admin lists (2026-12-01): stages, statuses, families, brands and (2026-12-06) cancellation reasons can be added;
+ * priority is fixed. */
 const LISTS: [DropdownValue['list_key'], string, string][] = [
   ['stage', 'Stages', 'Ordered; the Launched stage stays last. The number of active stages is N of the automatic status (each stage gets an equal share of the time from start date to target launch). A new stage goes before Launched. Deactivating a stage in use asks where to move its products.'],
-  ['status', 'Statuses', 'On Track and At Risk come from the automatic rule; Blocked, Canceled and any status you add are set by hand (Admin / Data editor). The four built-in statuses cannot be deleted. "Need attention" = counted in the Need attention card.'],
+  ['status', 'Statuses', 'On Track and At Risk come from the automatic rule; Blocked, Cancelled and any status you add are set by hand (Admin / Data editor). The four built-in statuses cannot be deleted. "Need attention" = counted in the Need attention card.'],
   ['family', 'Product families', 'Add, rename, describe, deactivate. A family used by a product cannot be deleted. The Excel import also adds the families of its Lists sheet.'],
   ['brand', 'Brands', 'The Brand drop-down of the product form and the Excel import check. Renaming a brand renames it on its products. A brand in use cannot be deleted.'],
+  ['cancel_reason', 'Cancellation reasons', 'The reason picked (required) when a product is set to Cancelled, and the bars of "Cancelled by reason". Add, rename, reorder (Order), deactivate. A deactivated reason stays on the products that have it but cannot be picked again. "Other" is built in: the Excel import puts unknown reasons there.'],
   ['priority', 'Priorities', 'Fixed list: rename and recolour.'],
 ];
-const ADDABLE: readonly DropdownValue['list_key'][] = ['stage', 'status', 'family', 'brand'];
-const NOUN: Partial<Record<DropdownValue['list_key'], string>> = { stage: 'stage', status: 'status', family: 'family', brand: 'brand' };
+const ADDABLE: readonly DropdownValue['list_key'][] = ['stage', 'status', 'family', 'brand', 'cancel_reason'];
+const NOUN: Partial<Record<DropdownValue['list_key'], string>> = { stage: 'stage', status: 'status', family: 'family', brand: 'brand', cancel_reason: 'reason' };
+/** Lists without a colour of their own (the reasons share the Cancelled colour in the chart). */
+const NO_COLOUR: readonly DropdownValue['list_key'][] = ['cancel_reason'];
 
 const SETTING_FIELDS: [keyof Settings, string, string][] = [
   ['staleDays', 'Stale after (days without an update)', '"No update" marker on the pipeline and the follow-up board.'],
-  ['upcomingWindowDays', 'Upcoming launches window (days)', 'The "Launches in next N days" card and the launch roadmap (same window).'],
+  ['upcomingWindowDays', 'Upcoming launches window (days)', 'The "Launches in next N days" card.'],
   ['followupDueSoonDays', 'Blockers due soon (days)', 'Follow-up board: items due within this many days.'],
   ['launchSoonDays', 'Launch soon (days)', 'Follow-up board: launches within this many days…'],
   ['launchSoonMinReadiness', '…below readiness (%)', '…with readiness below this.'],
@@ -73,12 +77,12 @@ export function TrackerSettings() {
       <SettingsCard settings={data.data.settings} onSave={(v) => act(() => trackerCall(`/admin/settings`, token, 'PUT', v), 'Settings saved.')} />
 
       {LISTS.map(([key, title, help]) => (
-        <Card key={key}>
+        <Card key={key} data-testid={`pdt-list-${key}`}>
           <h3 className={s.cardTitle} style={{ fontSize: 15 }}>{title}</h3>
           <p className={s.cardSub} style={{ marginBottom: 12 }}>{help}</p>
           <div className={s.tableWrap} style={{ margin: 0 }}>
             <table className={s.table}>
-              <thead><tr><th>Label</th>{key === 'family' && <th>Description</th>}<th>Colour</th><th>Order</th>{key === 'status' && <th>Need attention</th>}{key !== 'priority' && <th>Active</th>}<th>Used by</th><th /></tr></thead>
+              <thead><tr><th>Label</th>{key === 'family' && <th>Description</th>}{!NO_COLOUR.includes(key) && <th>Colour</th>}<th>Order</th>{key === 'status' && <th>Need attention</th>}{key !== 'priority' && <th>Active</th>}<th>Used by</th><th /></tr></thead>
               <tbody>
                 {rows.filter((r) => r.list_key === key).sort((a, b) => a.sort_order - b.sort_order).map((r) => (
                   <ValueRow key={r.value_id} row={r} stages={rows.filter((x) => x.list_key === 'stage' && x.is_active && x.value_id !== r.value_id)}
@@ -89,7 +93,7 @@ export function TrackerSettings() {
             </table>
           </div>
           {ADDABLE.includes(key) && (
-            <NewCategory noun={NOUN[key] ?? 'value'} withNeedAttention={key === 'status'}
+            <NewCategory noun={NOUN[key] ?? 'value'} withNeedAttention={key === 'status'} withColour={!NO_COLOUR.includes(key)}
               onAdd={(label, color, countsNeedAttention) => act(() => trackerCall('/admin/dropdowns', token, 'POST', { listKey: key, label, color, countsNeedAttention }), `${title.replace(/s$/, '')} added.`)} />
           )}
         </Card>
@@ -123,7 +127,9 @@ function ValueRow({ row, stages, onSave, onDelete }: { row: DropdownValue; stage
   const [moving, setMoving] = useState(false);
   const [moveTo, setMoveTo] = useState('');
   const ruleStatus = row.list_key === 'status' && ['ON_TRACK', 'AT_RISK'].includes(row.code ?? '');
-  const locked = ruleStatus || (row.list_key === 'stage' && Boolean(row.is_launch_stage));
+  const otherReason = row.list_key === 'cancel_reason' && row.code === 'OTHER';
+  const locked = ruleStatus || otherReason || (row.list_key === 'stage' && Boolean(row.is_launch_stage));
+  const withColour = !NO_COLOUR.includes(row.list_key);
   const toggleActive = (on: boolean) => {
     if (!on && row.list_key === 'stage' && (row.usage_count ?? 0) > 0) { setMoving(true); return; }
     void onSave({ isActive: on });
@@ -140,7 +146,7 @@ function ValueRow({ row, stages, onSave, onDelete }: { row: DropdownValue; stage
       {isFamily && (
         <td style={{ minWidth: 260 }}><input className={s.input} aria-label="Description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} /></td>
       )}
-      <td><input className={s.swatchInput} aria-label="Colour" type="color" value={color} onChange={(e) => setColor(e.target.value)} /></td>
+      {withColour && <td><input className={s.swatchInput} aria-label="Colour" type="color" value={color} onChange={(e) => setColor(e.target.value)} /></td>}
       <td style={{ width: 90 }}><input className={s.input} aria-label="Order" type="number" value={order} onChange={(e) => setOrder(e.target.value)} /></td>
       {row.list_key === 'status' && (
         <td><input type="checkbox" aria-label="Counts in Need attention" checked={Boolean(row.counts_need_attention)} disabled={ruleStatus} onChange={(e) => void onSave({ countsNeedAttention: e.target.checked })} /></td>
@@ -149,6 +155,7 @@ function ValueRow({ row, stages, onSave, onDelete }: { row: DropdownValue; stage
         <td>
           <input type="checkbox" aria-label="Active" checked={Boolean(row.is_active)} disabled={locked} onChange={(e) => toggleActive(e.target.checked)} />
           {row.is_launch_stage ? <span className={s.muted}> Launched stage</span> : null}
+          {otherReason ? <span className={s.muted}> Built in</span> : null}
           {moving && (
             <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', marginInlineStart: 6 }} data-testid="pdt-stage-move">
               <select className={s.select} aria-label={`Move the products of ${row.label} to`} value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
@@ -170,14 +177,14 @@ function ValueRow({ row, stages, onSave, onDelete }: { row: DropdownValue; stage
   );
 }
 
-function NewCategory({ noun, withNeedAttention, onAdd }: { noun: string; withNeedAttention?: boolean; onAdd: (label: string, color: string, countsNeedAttention: boolean) => Promise<boolean> }) {
+function NewCategory({ noun, withNeedAttention, withColour = true, onAdd }: { noun: string; withNeedAttention?: boolean; withColour?: boolean; onAdd: (label: string, color: string, countsNeedAttention: boolean) => Promise<boolean> }) {
   const [label, setLabel] = useState('');
   const [color, setColor] = useState('#8a94a6');
   const [need, setNeed] = useState(false);
   return (
     <form style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }} onSubmit={async (e) => { e.preventDefault(); if (await onAdd(label, color, need)) setLabel(''); }}>
       <input className={s.input} style={{ maxWidth: 260 }} aria-label={`New ${noun}`} placeholder={`New ${noun}`} value={label} onChange={(e) => setLabel(e.target.value)} maxLength={100} />
-      <input className={s.swatchInput} aria-label="Colour" type="color" value={color} onChange={(e) => setColor(e.target.value)} />
+      {withColour && <input className={s.swatchInput} aria-label="Colour" type="color" value={color} onChange={(e) => setColor(e.target.value)} />}
       {withNeedAttention && <label className={s.muted}><input type="checkbox" checked={need} onChange={(e) => setNeed(e.target.checked)} /> Counts in Need attention</label>}
       <Button type="submit" disabled={!label.trim()}>Add</Button>
     </form>

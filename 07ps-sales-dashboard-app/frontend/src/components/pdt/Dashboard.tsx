@@ -5,13 +5,14 @@ import { EmptyState, ErrorState, KpiTile, LoadingSkeleton, VisualInfoIcons, expo
 import { useAuth } from '../../lib/AuthProvider';
 import { BASE, ENTRY } from '../../lib/pdp/api';
 import { usePdp } from '../../lib/pdp/hooks';
-import { TRACKER, filterQuery, trackerDownload, type Dashboard as DashboardData, type Filters, type KpiKey, type Options, type Product, type StageCode, EMPTY_FILTERS } from '../../lib/pdt/api';
+import { STATUS_CANCELLED, TRACKER, filterQuery, trackerDownload, type Dashboard as DashboardData, type Filters, type KpiKey, type Options, type Product, type StageCode, EMPTY_FILTERS } from '../../lib/pdt/api';
 import { ExportButtons } from '../product/ProductUi';
-import { FilterBar, fmtDay, fmtMonth, fmtStamp, useLookup } from './common';
+import { FilterBar, fmtDay, fmtStamp, useLookup } from './common';
 import { DrillModal } from './DrillModal';
 import { ProductDrawer } from './ProductDrawer';
 import { StagePipeline, stageFromParam, stageToParam } from './StageSummary';
-import { LaunchHeatmap, type HeatGrain, type HeatKind, type HeatSelection } from './LaunchHeatmap';
+import { LaunchCalendar, type HeatGrain, type HeatKind, type HeatSelection } from './LaunchCalendar';
+import { CancelledByReason, type ReasonBar } from './CancelledByReason';
 import { vh, type VisualHelpId } from '../../lib/visualHelp';
 import s from './Pdt.module.css';
 
@@ -20,7 +21,8 @@ type Drill =
   | { kind: 'kpi'; key: KpiKey }
   | { kind: 'stage'; stage: StageCode }
   | { kind: 'family'; familyId: number | null; family: string; stage?: StageCode }
-  | { kind: 'heat'; sel: HeatSelection };
+  | { kind: 'heat'; sel: HeatSelection }
+  | { kind: 'reason'; bar: ReasonBar };
 
 const KPI_LABEL: Record<KpiKey, string> = {
   total: 'Total products',
@@ -29,7 +31,7 @@ const KPI_LABEL: Record<KpiKey, string> = {
   planned: 'Planned',
   onTrack: 'On Track',
   needAttention: 'Need attention',
-  canceled: 'Canceled',
+  cancelled: 'Cancelled',
   upcomingLaunches: 'Launches in next 90 days',
   healthNotSet: 'Status not set',
   startDateNotSet: 'Start date not set',
@@ -39,7 +41,7 @@ const KPI_LABEL: Record<KpiKey, string> = {
 /** The "i" of each card. */
 const KPI_HELP: Partial<Record<KpiKey, VisualHelpId>> = {
   total: 'productDevelopment.total', inMarket: 'productDevelopment.inMarket', active: 'productDevelopment.active', planned: 'productDevelopment.planned',
-  onTrack: 'productDevelopment.onTrack', needAttention: 'productDevelopment.needAttention', canceled: 'productDevelopment.canceled', upcomingLaunches: 'productDevelopment.upcoming',
+  onTrack: 'productDevelopment.onTrack', needAttention: 'productDevelopment.needAttention', cancelled: 'productDevelopment.cancelled', upcomingLaunches: 'productDevelopment.upcoming',
 };
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -54,9 +56,9 @@ function stageInUrl(): StageCode | null {
  * Product → Product Development Plan (dashboard tab). Read with product_development_plan View.
  *   Row 1 (portfolio): Total = In market + Active (target within 12 months) + Planned (no date, > 12 months, date passed).
  *   Row 2 (status, not-launched products): On track, Need attention, Launches in next 90 days (+ "Health not set" note).
- *   Sections (full-width rows): development stage pipeline (chevrons), where we stand (family x stage table), launch
- *   roadmap (= the 90-day card) next to the open blockers & decisions, launches by year.
- * Every card, stage, count cell and year opens the details table (DrillModal) of its products; a row opens the product
+ *   Sections (2026-12-06 order): development stage pipeline (chevrons), "Cancelled by reason" next to the open blockers &
+ *   decisions, where we stand (family x stage table), the launch calendar (the launch roadmap is gone).
+ * Every card, stage, count cell, calendar cell and reason bar opens the details table (DrillModal) of its products; a row opens the product
  * drawer; a family name filters the page. Everything follows the filters (backend applies them; the drill-downs use the
  * same filtered set). A stage click also sets the Stage filter (?stage= in the URL).
  */
@@ -126,11 +128,18 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
         const what = sel.kind === 'launched' ? 'Launched' : sel.kind === 'planned' ? 'Planned' : 'Launches';
         return {
           title: `${what} · ${period}`,
-          subtitle: 'Launched on the actual launch date; planned (not launched, not canceled) on the target launch date.',
+          subtitle: 'Launched on the actual launch date; planned (not launched, not cancelled) on the target launch date.',
           products: sel.codes.map((c) => byCode.get(c)).filter((p): p is Product => Boolean(p)),
           file: `product-development-launches-${sel.year}-${sel.from}`,
         };
       }
+      case 'reason':
+        return {
+          title: `Cancelled · ${drill.bar.label}`,
+          subtitle: 'Cancelled products with this reason (picked when they were cancelled).',
+          products: drill.bar.codes.map((c) => byCode.get(c)).filter((p): p is Product => Boolean(p)),
+          file: `product-development-cancelled-${drill.bar.reasonId ?? 'none'}`,
+        };
       default:
         return null;
     }
@@ -166,7 +175,8 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
   const heatRef = useRef<HTMLDivElement>(null);
   const names = useMemo(() => new Map((d?.tracker ?? []).map((p) => [p.code, p.name])), [d]);
 
-  const roadmapCount = d ? d.roadmap.months.reduce((n, m) => n + m.products.length, 0) : 0;
+  // the chart's colours (2026-12-06): the toggles of the launch calendar wear the colours of its cells
+  const KIND_COLOR: Record<HeatKind, string | null> = { all: null, launched: 'var(--ps-color-success)', planned: 'var(--ps-color-accent)' };
 
   return (
     <div className={s.stack} data-testid="pdt-dashboard">
@@ -195,7 +205,7 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
               <ExportButtons label="dashboard" xlsxText="Export dashboard" onXlsx={() => trackerDownload(`/dashboard/export${query}`, token, 'product-development-dashboard.xlsx')} />
             </div>
             <div className={s.kpiRow} data-testid="pdt-kpi-portfolio">
-              {kpi('total', d.kpis.total, 'neutral', d.kpis.canceled ? `incl. ${d.kpis.canceled} canceled` : undefined)}
+              {kpi('total', d.kpis.total, 'neutral', d.kpis.cancelled ? `incl. ${d.kpis.cancelled} cancelled` : undefined)}
               {kpi('inMarket', d.kpis.inMarket, 'success', 'Already In Market')}
               {kpi('active', d.kpis.active, 'neutral', 'To be launched within 12 months')}
               {kpi('planned', d.kpis.planned, 'neutral', `No date ${d.kpis.plannedNoDate} · >12 months ${d.kpis.plannedBeyond} · Date passed ${d.kpis.plannedPassed}`)}
@@ -204,8 +214,8 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
               {kpi('onTrack', d.kpis.onTrack, 'success', 'Not launched')}
               {kpi('needAttention', d.kpis.needAttention, d.kpis.needAttention > 0 ? 'watch' : 'neutral',
                 `At risk ${d.kpis.atRisk} · Blocked ${d.kpis.blocked}${d.kpis.needAttention - d.kpis.atRisk - d.kpis.blocked > 0 ? ` · Other ${d.kpis.needAttention - d.kpis.atRisk - d.kpis.blocked}` : ''}`)}
-              {kpi('canceled', d.kpis.canceled, 'neutral', 'Set by hand')}
-              {kpi('upcomingLaunches', d.kpis.upcomingLaunches, 'neutral', 'Same as the roadmap')}
+              {kpi('cancelled', d.kpis.cancelled, 'neutral', 'Set by hand')}
+              {kpi('upcomingLaunches', d.kpis.upcomingLaunches, 'neutral', 'Target launch in the window')}
             </div>
             <div className={s.notes} data-testid="pdt-notes">
               {note('healthNotSet', 'Status not set', d.kpis.healthNotSet)}
@@ -221,6 +231,40 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
             </div>
             <StagePipeline tiles={d.stageSummary.stages} totals={d.stageSummary.totals} selected={selected} onSelect={clickStage} />
           </section>
+
+          <div className={s.twoCol}>
+            <CancelledByReason bars={d.cancelledByReason} total={d.kpis.cancelled} color={lookup.of('status', STATUS_CANCELLED)?.color ?? '#8a94a6'}
+              names={names} onPick={(bar) => setDrill({ kind: 'reason', bar })} onPickAll={() => setDrill({ kind: 'kpi', key: 'cancelled' })} />
+
+            <section className={s.card} data-testid="pdt-blockers">
+              <div className={s.cardHead}>
+                <div>
+                  <h2 className={s.cardTitle}>Blockers &amp; decisions</h2>
+                  <p className={s.cardSub}>Actions that need attention to keep delivery moving.</p>
+                </div>
+                <span className={`${s.badge} ${s.badgeWarn}`}>{d.blockers.length} open</span>
+              </div>
+              <div className={s.items}>
+                {d.blockers.length === 0 && (
+                  <div className={s.item}>
+                    <span className={s.muted}>Nothing open. Blockers and decisions come from the Excel file&apos;s &quot;Blockers &amp; decisions&quot; sheet or the product drawer.</span>
+                  </div>
+                )}
+                {d.blockers.map((b) => (
+                  <div key={b.blockerId} className={`${s.item} ${s.itemLink}${b.overdue ? ` ${s.itemOverdue}` : ''}`} role="button" tabIndex={0} onClick={() => b.productCode && setOpen({ code: b.productCode })} onKeyDown={(e) => e.key === 'Enter' && b.productCode && setOpen({ code: b.productCode })}>
+                    <span className={`${s.itemIcon}${b.overdue ? ` ${s.itemIconOverdue}` : ''}`} aria-hidden>!</span>
+                    <div>
+                      <div className={s.itemTitle}>{b.title}</div>
+                      <div className={s.itemMeta}>
+                        {b.productName} · {b.ownerName ?? 'No owner'} · Due {fmtDay(b.dueDate)}{b.overdue ? ' · Overdue' : ''}
+                      </div>
+                      <div className={s.itemAction}>{b.requiredAction}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
 
           <section className={s.card} data-testid="pdt-matrix">
             <div className={s.cardHead}>
@@ -285,77 +329,19 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
             </div>
           </section>
 
-          <div className={s.twoCol}>
-            <section className={s.card} data-testid="pdt-roadmap">
-              <div className={s.cardHead}>
-                <div>
-                  <h2 className={s.cardTitle}>Launch roadmap</h2>
-                  <p className={s.cardSub}>Upcoming target launches · grouped by month</p>
-                </div>
-                <button type="button" className={`${s.badge} ${s.badgeBtn}`} onClick={() => setDrill({ kind: 'kpi', key: 'upcomingLaunches' })} data-testid="pdt-roadmap-all">
-                  NEXT {d.settings.upcomingWindowDays} DAYS · {roadmapCount}
-                </button>
-              </div>
-              <div className={s.roadmap}>
-                {d.roadmap.months.map((m) => (
-                  <div key={m.month} className={s.month}>
-                    <div className={s.monthName}>{fmtMonth(m.month)}</div>
-                    {m.products.length === 0 && <span className={s.muted}>No launch</span>}
-                    {m.products.map((p) => (
-                      <button key={p.code} type="button" className={s.launch} onClick={() => setOpen({ code: p.code })}>
-                        <b>{p.name}</b>
-                        <span>{fmtDay(p.targetLaunch)}</span>
-                        <span className={s.launchHealth}>{!p.health || p.health === 'NOT_SET' ? 'Status not set' : lookup.label('status', p.health)}</span>
-                      </button>
-                    ))}
-                  </div>
-                ))}
-              </div>
-              <p className={s.footnote}>
-                Target launch {fmtDay(d.today)} – {fmtDay(d.roadmap.windowEnd)}. {d.roadmap.outsideWindow} other product(s) have target dates outside this window. Readiness is manually estimated.
-              </p>
-            </section>
-
-            <section className={s.card} data-testid="pdt-blockers">
-              <div className={s.cardHead}>
-                <div>
-                  <h2 className={s.cardTitle}>Blockers &amp; decisions</h2>
-                  <p className={s.cardSub}>Actions that need attention to keep delivery moving.</p>
-                </div>
-                <span className={`${s.badge} ${s.badgeWarn}`}>{d.blockers.length} open</span>
-              </div>
-              <div className={s.items}>
-                {d.blockers.length === 0 && (
-                  <div className={s.item}>
-                    <span className={s.muted}>Nothing open. Blockers and decisions come from the Excel file&apos;s &quot;Blockers &amp; decisions&quot; sheet or the product drawer.</span>
-                  </div>
-                )}
-                {d.blockers.map((b) => (
-                  <div key={b.blockerId} className={`${s.item} ${s.itemLink}${b.overdue ? ` ${s.itemOverdue}` : ''}`} role="button" tabIndex={0} onClick={() => b.productCode && setOpen({ code: b.productCode })} onKeyDown={(e) => e.key === 'Enter' && b.productCode && setOpen({ code: b.productCode })}>
-                    <span className={`${s.itemIcon}${b.overdue ? ` ${s.itemIconOverdue}` : ''}`} aria-hidden>!</span>
-                    <div>
-                      <div className={s.itemTitle}>{b.title}</div>
-                      <div className={s.itemMeta}>
-                        {b.productName} · {b.ownerName ?? 'No owner'} · Due {fmtDay(b.dueDate)}{b.overdue ? ' · Overdue' : ''}
-                      </div>
-                      <div className={s.itemAction}>{b.requiredAction}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-
-          <section className={s.card} data-testid="pdt-heatmap-card" ref={heatRef}>
+          <section className={s.card} data-testid="pdt-calendar-card" ref={heatRef}>
             <div className={s.cardHead}>
               <div>
-                <h2 className={s.cardTitle}>Launch heatmap <VisualInfoIcons title="Launch heatmap" {...vh('productDevelopment.heatmap')} size={12} /></h2>
+                <h2 className={s.cardTitle}>Launch calendar <VisualInfoIcons title="Launch calendar" {...vh('productDevelopment.launchCalendar')} size={12} /></h2>
                 <p className={s.cardSub}>When launches happen and whether planned ones are late. Hover a cell for its products, click to open them.</p>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                <span className={s.toggle} role="group" aria-label="Launches shown">
+                <span className={`${s.toggle} ${s.kindToggle}`} role="group" aria-label="Launches shown">
                   {(['all', 'launched', 'planned'] as const).map((k) => (
-                    <button key={k} type="button" aria-pressed={heatKind === k} onClick={() => setHeatKind(k)}>{k === 'all' ? 'All' : k === 'launched' ? 'Launched' : 'Planned'}</button>
+                    <button key={k} type="button" aria-pressed={heatKind === k} onClick={() => setHeatKind(k)} data-kind={k}
+                      style={KIND_COLOR[k] ? ({ '--kind': KIND_COLOR[k] } as React.CSSProperties) : undefined}>
+                      {k === 'all' ? 'All' : k === 'launched' ? 'Launched' : 'Planned'}
+                    </button>
                   ))}
                 </span>
                 <span className={s.toggle} role="group" aria-label="Columns">
@@ -363,16 +349,16 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
                     <button key={g} type="button" aria-pressed={heatGrain === g} onClick={() => setHeatGrain(g)}>{g === 'month' ? 'Month' : 'Quarter'}</button>
                   ))}
                 </span>
-                <button type="button" className={s.linkBtn} onClick={() => heatRef.current && void exportElementAsImage(heatRef.current, 'product-development-launch-heatmap')}>Export image</button>
+                <span className={s.legendRow} style={{ marginTop: 0 }} data-testid="pdt-calendar-legend">
+                  <span><i className={s.legendSwatch} style={{ background: 'color-mix(in srgb, var(--ps-color-success) 60%, transparent)' }} />Launched</span>
+                  <span><i className={s.legendSwatch} style={{ background: 'repeating-linear-gradient(45deg, color-mix(in srgb, var(--ps-color-accent) 60%, transparent) 0 4px, transparent 4px 6px)' }} />Planned</span>
+                  <span><i className={s.legendSwatch} style={{ border: '2px solid var(--ps-color-text)' }} />Current month</span>
+                  <span><i className={s.legendSwatch} style={{ background: 'var(--ps-color-alert)', width: 8 }} />Overdue</span>
+                </span>
+                <button type="button" className={s.linkBtn} onClick={() => heatRef.current && void exportElementAsImage(heatRef.current, 'product-development-launch-calendar')}>Export image</button>
               </div>
             </div>
-            <LaunchHeatmap years={d.heatmap.years} today={d.today} names={names} kind={heatKind} grain={heatGrain} onPick={(sel) => setDrill({ kind: 'heat', sel })} />
-            <div className={s.legendRow}>
-              {heatKind !== 'planned' && <span><i className={s.legendSwatch} style={{ background: 'color-mix(in srgb, var(--ps-color-success) 60%, transparent)' }} />Launched (actual date)</span>}
-              {heatKind !== 'launched' && <span><i className={s.legendSwatch} style={{ background: 'repeating-linear-gradient(45deg, color-mix(in srgb, var(--ps-color-accent) 60%, transparent) 0 4px, transparent 4px 6px)' }} />Planned (target date)</span>}
-              {heatKind !== 'launched' && <span><i className={s.legendSwatch} style={{ background: 'var(--ps-color-alert)', width: 8 }} />Planned, target passed</span>}
-              <span><i className={s.legendSwatch} style={{ border: '2px solid var(--ps-color-text)' }} />This month</span>
-            </div>
+            <LaunchCalendar years={d.heatmap.years} today={d.today} names={names} kind={heatKind} grain={heatGrain} onPick={(sel) => setDrill({ kind: 'heat', sel })} />
           </section>
         </>
       )}
@@ -410,15 +396,15 @@ export function TrackerDashboard({ options, revision, refresh }: { options: Opti
 
 /** One line under the drill-down title: the card's rule. */
 const KPI_RULE = (days: number): Record<KpiKey, string> => ({
-  total: 'Every product, every stage. Total = In market + Active + Planned + Canceled.',
+  total: 'Every product, every stage. Total = In market + Active + Planned + Cancelled.',
   inMarket: 'Stage = Launched.',
   active: 'Not launched, target launch from today to today + 12 months.',
   planned: 'Not launched: no target date, target more than 12 months away, or target date already passed.',
   onTrack: 'Not launched, status = On Track (automatic: at or past the stage expected today, target not passed).',
   needAttention: 'Not launched, status = At Risk or Blocked (or an added status that counts in Need attention).',
-  canceled: 'Status = Canceled (set by hand). Left out of In Progress, Planned and the launches.',
-  startDateNotSet: 'Not launched, not canceled, no start date (its status cannot be calculated).',
+  cancelled: 'Status = Cancelled (set by hand). Left out of In Progress, Planned and the launches.',
+  startDateNotSet: 'Not launched, not cancelled, no start date (its status cannot be calculated).',
   otherStatus: 'Not launched, with a status added by an admin that does not count in Need attention.',
-  upcomingLaunches: `Not launched, target launch from today to today + ${days} days (the launch roadmap).`,
-  healthNotSet: 'Not launched, not canceled: no start date or no target launch, so no automatic status.',
+  upcomingLaunches: `Not launched, target launch from today to today + ${days} days.`,
+  healthNotSet: 'Not launched, not cancelled: no start date or no target launch, so no automatic status.',
 });

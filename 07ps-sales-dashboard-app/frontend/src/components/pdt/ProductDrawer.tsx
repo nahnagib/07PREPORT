@@ -4,8 +4,8 @@ import { Button, ConfirmDialog, LoadingSkeleton, VisualInfoIcons } from '@07ps/u
 import { useAuth } from '../../lib/AuthProvider';
 import { ENTRY } from '../../lib/pdp/api';
 import { errorText, usePdp } from '../../lib/pdp/hooks';
-import { TRACKER, trackerCall, type BlockerRow, type HealthNotice, type Options, type ProductDetail, type StageCode, type StatusUpdateRow } from '../../lib/pdt/api';
-import { Chip, HealthChip, PriorityText, Readiness, StageChip, fmtDay, fmtStamp, manualNote, type Lookup } from './common';
+import { STATUS_CANCELLED, TRACKER, trackerCall, type BlockerRow, type HealthNotice, type Options, type ProductDetail, type StageCode, type StatusUpdateRow } from '../../lib/pdt/api';
+import { Chip, HealthChip, PriorityText, Readiness, StageChip, cancelText, fmtDay, fmtStamp, manualNote, type Lookup } from './common';
 import { vh } from '../../lib/visualHelp';
 import { BlockerForm, ProductForm, ResolveForm, StageForm, UpdateForm } from './forms';
 import s from './Pdt.module.css';
@@ -120,7 +120,7 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, onDel
             {/* Status (2026-12-01): automatic; Admin / Data editor can force it and reset it to automatic. */}
             {!p.launched && (
               <StatusControl product={p} lookup={lookup} canSet={edit} busy={busy}
-                onSet={(status, reason) => run(() => trackerCall(`/products/${p.code}/status`, token, 'PUT', { status, reason }), 'Status set by hand.')}
+                onSet={(body) => run(() => trackerCall(`/products/${p.code}/status`, token, 'PUT', body), 'Status set by hand.')}
                 onReset={() => run(() => trackerCall(`/products/${p.code}/status`, token, 'DELETE'), 'Status back to automatic.')} />
             )}
 
@@ -258,10 +258,16 @@ export function ProductDrawer({ code, options, lookup, onClose, onChanged, onDel
  */
 function StatusControl({ product, lookup, canSet, busy, onSet, onReset }: {
   product: ProductDetail['product']; lookup: Lookup; canSet: boolean; busy: boolean;
-  onSet: (status: string, reason: string) => void; onReset: () => void;
+  onSet: (body: { status: string; reason: string; cancelReasonId?: number; cancelNote?: string }) => void; onReset: () => void;
 }) {
   const [status, setStatus] = useState(product.statusOverride ?? '');
   const [reason, setReason] = useState(product.overrideReason ?? '');
+  // Cancelled (2026-12-06): a reason from the admin list is required, a note is optional. A deactivated reason is offered
+  // only to the product that already has it.
+  const [cancelReasonId, setCancelReasonId] = useState(product.cancelReasonId ? String(product.cancelReasonId) : '');
+  const [cancelNote, setCancelNote] = useState(product.cancelNote ?? '');
+  const cancelling = status === STATUS_CANCELLED;
+  const reasons = lookup.cancelReasons.filter((r) => r.is_active || r.value_id === product.cancelReasonId);
   const auto = product.autoStatus ?? null;
   return (
     <div className={s.card} style={{ padding: 14 }} data-testid="pdt-status-control">
@@ -273,14 +279,28 @@ function StatusControl({ product, lookup, canSet, busy, onSet, onReset }: {
         )}
       </div>
       {product.statusOverride && <div className={s.muted} style={{ marginTop: 6 }}>{manualNote(product)}</div>}
+      {product.health === STATUS_CANCELLED && <div style={{ marginTop: 6 }} data-testid="pdt-cancel-reason">{cancelText(product)}</div>}
       {canSet && (
         <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <select aria-label="Set the status by hand" className={s.select} style={{ width: 160 }} value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">Pick a status…</option>
             {lookup.health.map((h) => <option key={h.code} value={h.code ?? ''}>{h.label}</option>)}
           </select>
-          <input aria-label="Reason (optional)" className={s.input} style={{ flex: '1 1 160px' }} placeholder="Reason (optional)" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
-          <Button variant="secondary" disabled={busy || !status} onClick={() => onSet(status, reason)}>Set by hand</Button>
+          {cancelling && (
+            <select aria-label="Cancellation reason" aria-required="true" className={s.select} style={{ flex: '1 1 220px' }} value={cancelReasonId}
+              onChange={(e) => setCancelReasonId(e.target.value)} data-testid="pdt-cancel-reason-select">
+              <option value="">Reason (required)…</option>
+              {reasons.map((r) => <option key={r.value_id} value={r.value_id}>{r.label}{r.is_active ? '' : ' (deactivated)'}</option>)}
+            </select>
+          )}
+          {cancelling ? (
+            <input aria-label="Cancellation note (optional)" className={s.input} style={{ flex: '1 1 160px' }} placeholder="Details (optional)" value={cancelNote} maxLength={500} onChange={(e) => setCancelNote(e.target.value)} />
+          ) : (
+            <input aria-label="Reason (optional)" className={s.input} style={{ flex: '1 1 160px' }} placeholder="Reason (optional)" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+          )}
+          <Button variant="secondary" disabled={busy || !status || (cancelling && !cancelReasonId)}
+            title={cancelling && !cancelReasonId ? 'Pick the reason for the cancellation' : undefined}
+            onClick={() => onSet(cancelling ? { status, reason, cancelReasonId: Number(cancelReasonId), cancelNote } : { status, reason })}>Set by hand</Button>
           {product.statusOverride && <Button variant="secondary" disabled={busy} onClick={onReset}>Reset to automatic</Button>}
         </div>
       )}

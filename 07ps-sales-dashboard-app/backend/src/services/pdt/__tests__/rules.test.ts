@@ -6,7 +6,7 @@ import {
   addDays,
   applyFilters,
   buildFollowup,
-  buildRoadmap,
+  cancelledByReason,
   addMonths,
   kpiSets,
   UNASSIGNED_BRAND,
@@ -99,8 +99,8 @@ describe('KPIs (portfolio row + status row)', () => {
       total: 7, inMarket: 2, active: 3, planned: 2, plannedNoDate: 0, plannedBeyond: 1, plannedPassed: 1,
       // on track: XT-006 (planned, not launched); launched XT-001/002 are on track too but not counted
       onTrack: 1, needAttention: 2, upcomingLaunches: 3, healthNotSet: 2, targetPassed: 1,
-      // 2026-12-01: need attention split (XT-003 at risk, XT-007 blocked), no canceled, start date not set XT-004 / XT-005
-      canceled: 0, atRisk: 1, blocked: 1, startDateNotSet: 2, otherStatus: 0,
+      // 2026-12-01: need attention split (XT-003 at risk, XT-007 blocked), no cancelled, start date not set XT-004 / XT-005
+      cancelled: 0, atRisk: 1, blocked: 1, startDateNotSet: 2, otherStatus: 0,
     });
   });
   it('adds up: total = in market + active + planned, with and without filters', () => {
@@ -192,19 +192,31 @@ describe('launches by year', () => {
   });
 });
 
-describe('roadmap', () => {
-  it('groups the next-90-days launches by target month and counts the rest', () => {
-    const r = buildRoadmap(SET, TODAY, 90);
-    expect(r.windowEnd).toBe('2027-02-16');
-    expect(r.months.map((m) => m.month)).toEqual(['2026-11', '2026-12', '2027-01', '2027-02']);
-    expect(r.months.map((m) => m.products.map((x) => x.code))).toEqual([[], ['XT-005', 'XT-007'], ['XT-003'], []]);
-    expect(r.outsideWindow).toBe(2); // XT-004 (June 2026, passed) and XT-006 (2028)
-    expect(r.months.reduce((n, m) => n + m.products.length, 0)).toBe(computeKpis(SET, TODAY, DEFAULT_SETTINGS).upcomingLaunches);
+describe('cancelled by reason (2026-12-06)', () => {
+  const REASONS = [
+    { value_id: 51, label: 'Sales decision / no market demand', sort_order: 1 },
+    { value_id: 52, label: 'Cost too high / not profitable', sort_order: 2 },
+    { value_id: 58, label: 'Other', sort_order: 99 },
+  ];
+  const cancelled = (id: number, reasonId: number | null) => ({
+    ...p(id, `C${id}`, 'Flooring', 'TESTING', null, null, null, null, '2027-03-01'),
+    health: 'CANCELLED', statusOverride: 'CANCELLED', cancelReasonId: reasonId,
   });
-  it('leaves out a launch on day 91', () => {
-    const r = buildRoadmap([p(1, 'A', 'Flooring', 'TESTING', null, null, 'ON_TRACK', 10, addDays(TODAY, 91))], TODAY, 90);
-    expect(r.months.flatMap((m) => m.products)).toHaveLength(0);
-    expect(r.outsideWindow).toBe(1);
+  const set = [...SET, cancelled(21, 52), cancelled(22, 52), cancelled(23, 51), cancelled(24, null)];
+
+  it('one bar per reason, the most first, empty reasons left out; the bars add up to the Cancelled card', () => {
+    const bars = cancelledByReason(set, REASONS);
+    expect(bars.map((b) => [b.label, b.count, b.codes])).toEqual([
+      ['Cost too high / not profitable', 2, ['XT-021', 'XT-022']],
+      ['Sales decision / no market demand', 1, ['XT-023']],
+      ['No reason recorded', 1, ['XT-024']],
+    ]);
+    expect(bars.reduce((n, b) => n + b.count, 0)).toBe(computeKpis(set, TODAY, DEFAULT_SETTINGS).cancelled);
+  });
+
+  it('follows the filtered set, and is empty without cancelled products', () => {
+    expect(cancelledByReason(applyFilters(set, { ...NO_FILTERS, familyIds: [2] }), REASONS)).toEqual([]);
+    expect(cancelledByReason(SET, REASONS)).toEqual([]);
   });
 });
 
@@ -335,28 +347,28 @@ describe('manual status override', () => {
     expect(effectiveStatus('ON_TRACK', 'BLOCKED', false)).toBe('BLOCKED');
     expect(effectiveStatus('AT_RISK', 'ON_TRACK', false)).toBe('ON_TRACK');
     expect(effectiveStatus('AT_RISK', null, false)).toBe('AT_RISK');
-    expect(effectiveStatus('NOT_SET', 'CANCELED', false)).toBe('CANCELED');
-    expect(effectiveStatus('LAUNCHED', 'CANCELED', true)).toBe('LAUNCHED');
+    expect(effectiveStatus('NOT_SET', 'CANCELLED', false)).toBe('CANCELLED');
+    expect(effectiveStatus('LAUNCHED', 'CANCELLED', true)).toBe('LAUNCHED');
   });
 });
 
-describe('cards add up and canceled products leave the pipeline', () => {
-  const canceled = { ...p(8, 'Old Primer', 'Flooring', 'DEVELOPMENT', null, null, 'ON_TRACK', null, '2026-12-05'), health: 'CANCELED', statusOverride: 'CANCELED' };
-  const all = [...SET, canceled];
-  it('On Track + Need attention + Launched + Canceled + Not set = Total', () => {
+describe('cards add up and cancelled products leave the pipeline', () => {
+  const cancelled = { ...p(8, 'Old Primer', 'Flooring', 'DEVELOPMENT', null, null, 'ON_TRACK', null, '2026-12-05'), health: 'CANCELLED', statusOverride: 'CANCELLED' };
+  const all = [...SET, cancelled];
+  it('On Track + Need attention + Launched + Cancelled + Not set = Total', () => {
     const k = computeKpis(all, TODAY, DEFAULT_SETTINGS);
-    expect(k.onTrack + k.needAttention + k.inMarket + k.canceled + k.healthNotSet + k.otherStatus).toBe(k.total);
-    expect([k.total, k.canceled]).toEqual([8, 1]);
+    expect(k.onTrack + k.needAttention + k.inMarket + k.cancelled + k.healthNotSet + k.otherStatus).toBe(k.total);
+    expect([k.total, k.cancelled]).toEqual([8, 1]);
     // In Progress / Planned / launches leave it out; Total keeps it
-    expect(k.active + k.planned + k.inMarket).toBe(k.total - k.canceled);
+    expect(k.active + k.planned + k.inMarket).toBe(k.total - k.cancelled);
     expect(kpiSets(all, TODAY, DEFAULT_SETTINGS).upcomingLaunches).not.toContain('XT-008');
   });
-  it('the heatmap holds launched + planned (not canceled) products, overdue marked', () => {
+  it('the heatmap holds launched + planned (not cancelled) products, overdue marked', () => {
     const h = launchHeatmap(all, TODAY);
     const cells = h.years.flatMap((y) => y.cells);
     const launched = cells.reduce((n, c) => n + c.launched.length, 0);
     const planned = cells.reduce((n, c) => n + c.planned.length, 0);
-    expect([launched, planned]).toEqual([2, 5]); // XT-008 canceled is out
+    expect([launched, planned]).toEqual([2, 5]); // XT-008 cancelled is out
     expect(h.years[0].year).toBe(2023);
     expect(h.years.at(-1)!.year).toBe(2028);
     expect(h.years.find((y) => y.year === 2026)!.cells[5].overdue).toEqual(['XT-004']);

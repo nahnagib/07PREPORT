@@ -15,12 +15,12 @@ import { BUSINESS_TIME_ZONE } from '../../measures/debtCollections';
 export const STAGES = ['IDEA', 'RESEARCH', 'DEVELOPMENT', 'TESTING', 'LAUNCH_READY', 'LAUNCHED'] as const;
 export type StageCode = string;
 /** The built-in statuses (0084; "Health" before): On Track / At Risk come from the automatic rule (autoStatus), Blocked
- * and Canceled are set by hand only. Admins may add manual-only statuses (their own codes). */
-export const HEALTHS = ['ON_TRACK', 'AT_RISK', 'BLOCKED', 'CANCELED'] as const;
+ * and Cancelled are set by hand only. Admins may add manual-only statuses (their own codes). */
+export const HEALTHS = ['ON_TRACK', 'AT_RISK', 'BLOCKED', 'CANCELLED'] as const;
 export const BUILTIN_STATUSES = HEALTHS;
 export type HealthCode = string;
 export const AUTO_STATUSES = ['ON_TRACK', 'AT_RISK'] as const;
-export const CANCELED = 'CANCELED';
+export const CANCELLED = 'CANCELLED';
 /** A product's status when it has no automatic status: no start date or no target launch. */
 export const STATUS_NOT_SET = 'NOT_SET';
 /** A launched product has no risk status ("—"). */
@@ -121,6 +121,11 @@ export interface Product {
   overrideBy: string | null;
   overrideAt: string | null;
   overrideReason: string | null;
+  /** Cancelled (2026-12-06): the reason picked from the admin list (pdt_dropdown_value 'cancel_reason') and an optional
+   * note. Kept on the product, so a deactivated reason still shows on the products that have it. */
+  cancelReasonId?: number | null;
+  cancelReason?: string | null;
+  cancelNote?: string | null;
   startDate: string | null;
   readinessPct: number | null;
   targetLaunch: string | null;
@@ -197,10 +202,10 @@ export function isValidIsoDate(v: unknown): v is string {
 
 /** Not launched = every stage before Launched (the KPI "Active" is narrower: see portfolioBucket). */
 export const isActive = (p: Pick<Product, 'launched'>): boolean => !p.launched;
-/** Canceled by hand: out of In Progress / Planned, the funnel's in-progress number and the launches. */
-export const isCanceled = (p: Pick<Product, 'health'>): boolean => p.health === CANCELED;
-/** Not launched and not canceled: the products still being developed. */
-export const isLive = (p: Pick<Product, 'launched' | 'health'>): boolean => isActive(p) && !isCanceled(p);
+/** Cancelled by hand: out of In Progress / Planned, the funnel's in-progress number and the launches. */
+export const isCancelled = (p: Pick<Product, 'health'>): boolean => p.health === CANCELLED;
+/** Not launched and not cancelled: the products still being developed. */
+export const isLive = (p: Pick<Product, 'launched' | 'health'>): boolean => isActive(p) && !isCancelled(p);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Status (2026-12-01): automatic On Track / At Risk from the start date, the target launch and the stage
@@ -366,12 +371,12 @@ export function applyFilters(products: Product[], f: Filters): Product[] {
 
 export interface Kpis {
   total: number;
-  /** Canceled products (in Total only: "incl. N canceled"). */
-  canceled: number;
+  /** Cancelled products (in Total only: "incl. N cancelled"). */
+  cancelled: number;
   /** Need attention split: At Risk / Blocked / other manual statuses that count in Need attention. */
   atRisk: number;
   blocked: number;
-  /** Not launched, not canceled, no start date (the "Start date not set" note). */
+  /** Not launched, not cancelled, no start date (the "Start date not set" note). */
   startDateNotSet: number;
   /** Live products with a manual status that is neither On Track nor a Need attention status. */
   otherStatus: number;
@@ -390,7 +395,7 @@ export interface Kpis {
   targetPassed: number;
 }
 
-export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'canceled' | 'upcomingLaunches' | 'healthNotSet' | 'startDateNotSet' | 'otherStatus';
+export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'cancelled' | 'upcomingLaunches' | 'healthNotSet' | 'startDateNotSet' | 'otherStatus';
 
 /** Statuses that count in "Need attention" (pdt_dropdown_value.counts_need_attention): At Risk and Blocked by default. */
 export const DEFAULT_NEED_ATTENTION: readonly string[] = ['AT_RISK', 'BLOCKED'];
@@ -409,7 +414,7 @@ export function portfolioBucket(p: Pick<Product, 'launched' | 'targetLaunch'>, t
   return 'ACTIVE';
 }
 
-/** Not launched, target launch from today to today + window days (both included): the KPI card and the roadmap. */
+/** Not launched, target launch from today to today + window days (both included): the KPI card. */
 export function isUpcomingLaunch(p: Pick<Product, 'launched' | 'health' | 'targetLaunch'>, today: string, windowDays: number): boolean {
   return isLive(p) && p.targetLaunch !== null && p.targetLaunch >= today && p.targetLaunch <= addDays(today, windowDays);
 }
@@ -424,17 +429,17 @@ export function kpiSets(products: Product[], today: string, s: Pick<Settings, 'u
   const bucket = new Map(products.map((p) => [p.code, portfolioBucket(p, today)]));
   // eslint-disable-next-line no-unused-vars -- parameter name of a function type (the base rule misreads it)
   const codes = (f: (p: Product) => boolean) => products.filter(f).map((p) => p.code);
-  // Row 2 adds up: On Track + Need attention + Launched + Canceled + Not set (+ other manual statuses) = Total.
+  // Row 2 adds up: On Track + Need attention + Launched + Cancelled + Not set (+ other manual statuses) = Total.
   const live = (p: Product) => isLive(p) && p.health !== STATUS_NOT_SET;
   return {
     total: codes(() => true),
     inMarket: codes((p) => bucket.get(p.code) === 'IN_MARKET'),
-    // canceled products leave In Progress / Planned (they stay in Total)
-    active: codes((p) => !isCanceled(p) && bucket.get(p.code) === 'ACTIVE'),
-    planned: codes((p) => !isCanceled(p) && bucket.get(p.code)!.startsWith('PLANNED')),
+    // cancelled products leave In Progress / Planned (they stay in Total)
+    active: codes((p) => !isCancelled(p) && bucket.get(p.code) === 'ACTIVE'),
+    planned: codes((p) => !isCancelled(p) && bucket.get(p.code)!.startsWith('PLANNED')),
     onTrack: codes((p) => live(p) && p.health === 'ON_TRACK'),
     needAttention: codes((p) => live(p) && needAttention.includes(p.health ?? '')),
-    canceled: codes((p) => isActive(p) && isCanceled(p)),
+    cancelled: codes((p) => isActive(p) && isCancelled(p)),
     upcomingLaunches: codes((p) => isUpcomingLaunch(p, today, s.upcomingWindowDays)),
     healthNotSet: codes((p) => isLive(p) && p.health === STATUS_NOT_SET),
     startDateNotSet: codes((p) => isLive(p) && !p.startDate),
@@ -445,12 +450,12 @@ export function kpiSets(products: Product[], today: string, s: Pick<Settings, 'u
 export function computeKpis(products: Product[], today: string, s: Pick<Settings, 'upcomingWindowDays'>,
   needAttention: readonly string[] = DEFAULT_NEED_ATTENTION): Kpis {
   const sets = kpiSets(products, today, s, needAttention);
-  const buckets = products.filter((p) => !isCanceled(p)).map((p) => portfolioBucket(p, today));
+  const buckets = products.filter((p) => !isCancelled(p)).map((p) => portfolioBucket(p, today));
   const n = (b: PortfolioBucket) => buckets.filter((x) => x === b).length;
   const inNeed = products.filter((p) => sets.needAttention.includes(p.code));
   return {
     total: sets.total.length,
-    canceled: sets.canceled.length,
+    cancelled: sets.cancelled.length,
     atRisk: inNeed.filter((p) => p.health === 'AT_RISK').length,
     blocked: inNeed.filter((p) => p.health === 'BLOCKED').length,
     startDateNotSet: sets.startDateNotSet.length,
@@ -513,8 +518,8 @@ export interface StageSummary {
  * filtered set WITHOUT its stage filter, so every tile stays visible while one stage is open).
  */
 export function stageSummary(products: Product[], today: string, cfg: StageConfig = DEFAULT_STAGE_CONFIG): StageSummary[] {
-  // canceled products are not "in progress": they leave the stage tiles (they stay in Total)
-  const live = products.filter((p) => !isCanceled(p));
+  // cancelled products are not "in progress": they leave the stage tiles (they stay in Total)
+  const live = products.filter((p) => !isCancelled(p));
   return cfg.codes.map((stage) => {
     const ps = live.filter((p) => p.stage === stage);
     const ready = ps.map((p) => p.readinessPct).filter((r): r is number => r !== null);
@@ -549,7 +554,7 @@ export interface HeatmapCell {
 /**
  * The launch heatmap (2026-12-01, replaces "Launches by year"): one row per year from 2023 (or the first launch) to the
  * last planned year, one cell per month. Launched = actual launch date of a launched product; Planned = target launch of
- * a live product (not launched, not canceled); overdue = planned with the target already passed. Canceled products are
+ * a live product (not launched, not cancelled); overdue = planned with the target already passed. Cancelled products are
  * never in it. Total = launched + planned products of the filter that have a date.
  */
 export function launchHeatmap(products: Product[], today: string, minYear = 2023): { years: { year: number; cells: HeatmapCell[] }[] } {
@@ -560,7 +565,7 @@ export function launchHeatmap(products: Product[], today: string, minYear = 2023
     return byYear.get(y)![Number(iso.slice(5, 7)) - 1];
   };
   for (const p of products) {
-    if (isCanceled(p)) continue;
+    if (isCancelled(p)) continue;
     if (!isActive(p) && p.actualLaunch) cell(p.actualLaunch).launched.push(p.code);
     else if (isActive(p) && p.targetLaunch) {
       const c = cell(p.targetLaunch);
@@ -586,7 +591,7 @@ export function launchesByYear(products: Product[], minYear = 2023, maxYear = 20
     years.get(y)![k] += 1;
   };
   for (const p of products) {
-    if (isCanceled(p)) continue;
+    if (isCancelled(p)) continue;
     if (!isActive(p) && p.actualLaunch) bump(Number(p.actualLaunch.slice(0, 4)), 'launched');
     else if (isActive(p) && p.targetLaunch) bump(Number(p.targetLaunch.slice(0, 4)), 'planned');
   }
@@ -597,32 +602,33 @@ export function launchesByYear(products: Product[], minYear = 2023, maxYear = 20
   return out;
 }
 
-export interface RoadmapMonth {
-  month: string; // 'YYYY-MM'
-  products: Product[];
+/** One bar of "Cancelled by reason" (2026-12-06, replaces the launch roadmap). */
+export interface CancelReasonBar {
+  /** pdt_dropdown_value 'cancel_reason' value_id; null = a cancelled product with no reason recorded. */
+  reasonId: number | null;
+  label: string;
+  count: number;
+  codes: string[];
 }
 
 /**
- * The launch roadmap: exactly the products of the "Launches in next N days" card (isUpcomingLaunch, the same rule),
- * grouped by target-launch month (every calendar month the window touches, empty ones included), earliest first.
- * outsideWindow = the other not-launched products that have a target date.
+ * The cancelled products (exactly the Cancelled card: kpiSets().cancelled) by the reason picked when they were cancelled,
+ * the most first; reasons with no product are left out. A product with no reason (only before 0085 ran) is its own bar,
+ * "No reason recorded", so the bars always add up to the card.
  */
-export function buildRoadmap(products: Product[], today: string, windowDays: number): { months: RoadmapMonth[]; outsideWindow: number; windowEnd: string } {
-  const windowEnd = addDays(today, windowDays);
-  const keys: string[] = [];
-  for (let k = today.slice(0, 7); k <= windowEnd.slice(0, 7); k = addMonths(`${k}-01`, 1).slice(0, 7)) keys.push(k);
-  const byMonth = new Map<string, Product[]>(keys.map((k) => [k, []]));
-  let outsideWindow = 0;
-  for (const p of products.filter(isLive)) {
-    if (!p.targetLaunch) continue;
-    if (isUpcomingLaunch(p, today, windowDays)) byMonth.get(p.targetLaunch.slice(0, 7))!.push(p);
-    else outsideWindow += 1;
+export function cancelledByReason(products: Product[], reasons: { value_id: number; label: string; sort_order: number }[]): CancelReasonBar[] {
+  const bars = new Map<number | null, CancelReasonBar>();
+  for (const p of products) {
+    if (!isActive(p) || !isCancelled(p)) continue;
+    const id = p.cancelReasonId ?? null;
+    const reason = id === null ? undefined : reasons.find((r) => r.value_id === id);
+    const bar = bars.get(id) ?? { reasonId: id, label: id === null ? 'No reason recorded' : reason?.label ?? p.cancelReason ?? `Reason ${id}`, count: 0, codes: [] };
+    bar.count += 1;
+    bar.codes.push(p.code);
+    bars.set(id, bar);
   }
-  return {
-    months: keys.map((k) => ({ month: k, products: (byMonth.get(k) ?? []).sort((a, b) => (a.targetLaunch ?? '').localeCompare(b.targetLaunch ?? '')) })),
-    outsideWindow,
-    windowEnd,
-  };
+  const order = (id: number | null) => (id === null ? Infinity : reasons.find((r) => r.value_id === id)?.sort_order ?? Infinity);
+  return [...bars.values()].sort((x, y) => y.count - x.count || order(x.reasonId) - order(y.reasonId) || x.label.localeCompare(y.label));
 }
 
 /** Open (unresolved) items, overdue first, then by due date. */

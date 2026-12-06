@@ -138,7 +138,10 @@ function ProductsTab({ options, lookup, revision, refresh, open }: TabProps) {
                     <td><StageChip code={p.stage} lookup={lookup} /></td>
                     <td>{p.ownerName ?? <span className={s.muted}>—</span>}</td>
                     <td><PriorityText code={p.priority} lookup={lookup} /></td>
-                    <td><HealthChip code={p.health} lookup={lookup} product={p} /></td>
+                    <td>
+                      <HealthChip code={p.health} lookup={lookup} product={p} />
+                      {p.cancelReason && <span className={s.sub} title={p.cancelNote ?? undefined} data-testid={`cancel-reason-${p.code}`}>{p.cancelReason}</span>}
+                    </td>
                     <td><Readiness pct={p.readinessPct} /></td>
                     <td style={{ whiteSpace: 'nowrap' }}>{fmtDay(p.startDate) || '—'}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{fmtDay(p.targetLaunch) || '—'}</td>

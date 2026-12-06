@@ -15,6 +15,7 @@ type DrillRow = Record<string, unknown> & {
   subfamily: string;
   stage: string;
   health: string;
+  cancelReason: string;
   priority: string;
   owner: string;
   readiness: number | null;
@@ -65,6 +66,7 @@ export function DrillModal({ title, subtitle, products, lookup, today, fileName,
     subfamily: p.subfamily ?? '',
     stage: lookup.label('stage', p.stage),
     health: p.health === 'LAUNCHED' ? '—' : !p.health || p.health === 'NOT_SET' ? 'Not set' : `${lookup.label('status', p.health)}${p.statusOverride ? ' (set by hand)' : ''}`,
+    cancelReason: [p.cancelReason, p.cancelNote].filter(Boolean).join(' · '),
     priority: p.priority ? lookup.label('priority', p.priority) : '',
     owner: p.ownerName ?? '',
     readiness: p.readinessPct,
@@ -83,6 +85,7 @@ export function DrillModal({ title, subtitle, products, lookup, today, fileName,
     { key: 'subfamily', header: 'Subfamily', width: 150 },
     { key: 'stage', header: 'Stage', width: 110 },
     { key: 'health', header: 'Status', width: 120, render: (r) => <HealthChip code={r.product.health} lookup={lookup} product={r.product} /> },
+    ...(rows.some((r) => r.cancelReason) ? [{ key: 'cancelReason', header: 'Cancellation reason', width: 220 } as DataGridColumn<DrillRow>] : []),
     { key: 'startDate', header: 'Start date', width: 110, render: (r) => fmtDay(r.product.startDate) || '—' },
     { key: 'priority', header: 'Priority', width: 80 },
     { key: 'owner', header: 'Owner', width: 130 },

@@ -7,7 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 /**
  * Product Development Plan dashboard (components/pdt): the KPI rows from the API (Total = In market + Active + Planned,
  * the status row, the "Health not set" note), every card / pipeline stage / family segment / year opening its details
- * table, the stage click filtering the page, the Brand filter in the shared filter bar, the 90-day roadmap, the two tabs
+ * table, the stage click filtering the page, the Brand filter in the shared filter bar, cancelled by reason (2026-12-06, was the 90-day roadmap), the two tabs
  * only, the gate screens Admin-only, the empty state. The charts are replaced by buttons that call the same callbacks
  * (Recharts draws nothing in jsdom).
  */
@@ -65,9 +65,11 @@ const OPTIONS = {
   dropdowns: [
     ...STAGE_ROWS,
     dd('status', 'ON_TRACK', 'On Track', '#2e9a73', 1, 7), dd('status', 'AT_RISK', 'At Risk', '#c4892f', 2, 8), dd('status', 'BLOCKED', 'Blocked', '#d0504a', 3, 9),
-    dd('status', 'CANCELED', 'Canceled', '#8a94a6', 4, 13),
+    dd('status', 'CANCELLED', 'Cancelled', '#8a94a6', 4, 13),
     dd('priority', 'HIGH', 'High', '#c4892f', 1, 10), dd('priority', 'MEDIUM', 'Medium', '#8a94a6', 2, 11), dd('priority', 'LOW', 'Low', '#8a94a6', 3, 12),
     dd('family', null, 'Tile Fixing', '#5b7fd6', 1, 21), dd('family', null, 'Waterproofing', '#3fa3c4', 2, 22),
+    dd('cancel_reason', 'COST', 'Cost too high / not profitable', '#8a94a6', 2, 31), dd('cancel_reason', 'OTHER', 'Other', '#8a94a6', 99, 32),
+    { ...dd('cancel_reason', 'OLD', 'Old reason', '#8a94a6', 50, 33), is_active: 0 },
   ],
   settings: { staleDays: 14, roadmapMonths: 4, upcomingWindowDays: 90, followupDueSoonDays: 7, launchSoonDays: 30, launchSoonMinReadiness: 80 },
   users: [], owners: ['Omar Ali'], subfamilies: [{ familyId: 21, subfamily: 'Tile Adhesive' }], brands: ['Xtreme', 'Unassigned'], today: '2026-11-18',
@@ -87,9 +89,9 @@ const zero = { IDEA: 0, RESEARCH: 0, DEVELOPMENT: 0, TESTING: 0, LAUNCH_READY: 0
 const DASH = {
   today: '2026-11-18', settings: OPTIONS.settings, totalProducts: 3, lastImport: '2026-11-18T10:05:00Z',
   // XT-011 (Jan 2027) is Active and launches within 90 days; XT-009 (Apr 2026) is Planned, date passed.
-  kpis: { total: 3, inMarket: 1, active: 1, planned: 1, plannedNoDate: 0, plannedBeyond: 0, plannedPassed: 1, onTrack: 0, needAttention: 0, atRisk: 0, blocked: 0, canceled: 0,
+  kpis: { total: 3, inMarket: 1, active: 1, planned: 1, plannedNoDate: 0, plannedBeyond: 0, plannedPassed: 1, onTrack: 0, needAttention: 0, atRisk: 0, blocked: 0, cancelled: 0,
     upcomingLaunches: 1, healthNotSet: 2, startDateNotSet: 2, otherStatus: 0, targetPassed: 1 },
-  kpiCodes: { total: ['XT-001', 'XT-009', 'XT-011'], inMarket: ['XT-001'], active: ['XT-011'], planned: ['XT-009'], onTrack: [], needAttention: [], canceled: [], upcomingLaunches: ['XT-011'],
+  kpiCodes: { total: ['XT-001', 'XT-009', 'XT-011'], inMarket: ['XT-001'], active: ['XT-011'], planned: ['XT-009'], onTrack: [], needAttention: [], cancelled: [], upcomingLaunches: ['XT-011'],
     healthNotSet: ['XT-009', 'XT-011'], startDateNotSet: ['XT-009', 'XT-011'], otherStatus: [] },
   stageSummary: {
     stages: STAGE_ROWS.map((d) => ({
@@ -107,7 +109,7 @@ const DASH = {
     totals: { ...zero, IDEA: 1, DEVELOPMENT: 1, LAUNCHED: 1 }, total: 3,
   },
   tracker: ALL,
-  roadmap: { months: [{ month: '2026-11', products: [] }, { month: '2026-12', products: [] }, { month: '2027-01', products: [{ code: 'XT-011', name: 'MonoSeal', family: 'Waterproofing', targetLaunch: '2027-01-10', health: null }] }, { month: '2027-02', products: [] }], outsideWindow: 1, windowEnd: '2027-02-16' },
+  cancelledByReason: [] as { reasonId: number | null; label: string; count: number; codes: string[] }[],
   // launched XT-001 in May 2023; planned XT-009 (Apr 2026, overdue) and XT-011 (Jan 2027)
   heatmap: { years: [2023, 2024, 2025, 2026, 2027].map((year) => ({ year, cells: Array.from({ length: 12 }, (_, i) => ({
     month: i + 1,
@@ -154,18 +156,29 @@ describe('Product Development Plan dashboard', () => {
     expect(n('inMarket') + n('active') + n('planned')).toBe(n('total'));
     expect(within(portfolio).getByText('No date 0 · >12 months 0 · Date passed 1')).toBeTruthy();
     const status = screen.getByTestId('pdt-kpi-status');
-    // row 2 (2026-12-01): On Track · Need attention · Canceled · Launches in next 90 days, then the "not set" notes
+    // row 2 (2026-12-01): On Track · Need attention · Cancelled · Launches in next 90 days, then the "not set" notes
     expect([...status.querySelectorAll('[data-testid^="pdt-kpi-"]')].map((x) => x.getAttribute('data-testid'))).toEqual(
-      ['pdt-kpi-onTrack', 'pdt-kpi-needAttention', 'pdt-kpi-canceled', 'pdt-kpi-upcomingLaunches']);
-    for (const label of ['On Track', 'Need attention', 'Canceled', 'Launches in next 90 days']) expect(within(status).getByText(label)).toBeTruthy();
+      ['pdt-kpi-onTrack', 'pdt-kpi-needAttention', 'pdt-kpi-cancelled', 'pdt-kpi-upcomingLaunches']);
+    for (const label of ['On Track', 'Need attention', 'Cancelled', 'Launches in next 90 days']) expect(within(status).getByText(label)).toBeTruthy();
     expect(within(status).getByText('At risk 0 · Blocked 0')).toBeTruthy();
     expect(screen.getByTestId('pdt-note-healthNotSet').textContent).toBe('Status not set: 2');
     expect(screen.getByTestId('pdt-note-startDateNotSet').textContent).toBe('Start date not set: 2');
     // the page "?" (how to use) and no gate overview
     expect(screen.getByTestId('pdt-page-help')).toBeTruthy();
-    expect(within(screen.getByTestId('pdt-roadmap')).getByText('MonoSeal')).toBeTruthy();
-    expect(screen.getByTestId('pdt-roadmap-all').textContent).toBe('NEXT 90 DAYS · 1');
-    expect([...screen.getByTestId('pdt-roadmap').querySelectorAll('[class*="monthName"]')].map((m) => m.textContent)).toEqual(['NOV 2026', 'DEC 2026', 'JAN 2027', 'FEB 2027']);
+    // the launch roadmap is gone (2026-12-06); page order: cards, stages, cancelled by reason next to blockers &
+    // decisions, where we stand, launch calendar
+    expect(screen.queryByTestId('pdt-roadmap')).toBeNull();
+    expect(screen.queryByText('Launch roadmap')).toBeNull();
+    const order = [...document.querySelectorAll('[data-testid="pdt-dashboard"] [data-testid]')].map((x) => x.getAttribute('data-testid'))
+      .filter((id) => ['pdt-kpis', 'pdt-pipeline-card', 'pdt-matrix', 'pdt-calendar-card', 'pdt-cancelled-by-reason', 'pdt-blockers'].includes(id!));
+    expect(order).toEqual(['pdt-kpis', 'pdt-pipeline-card', 'pdt-cancelled-by-reason', 'pdt-blockers', 'pdt-matrix', 'pdt-calendar-card']);
+    // siblings, never one inside another: the two cards share a row, the other sections are full width
+    const ids = ['pdt-cancelled-by-reason', 'pdt-blockers', 'pdt-matrix', 'pdt-calendar-card'];
+    for (const a of ids) for (const b of ids) if (a !== b) expect(screen.getByTestId(a).contains(screen.getByTestId(b))).toBe(false);
+    expect(screen.getByTestId('pdt-cancelled-by-reason').parentElement).toBe(screen.getByTestId('pdt-blockers').parentElement);
+    expect(screen.getByTestId('pdt-matrix').parentElement).toBe(screen.getByTestId('pdt-pipeline-card').parentElement);
+    expect(screen.getByTestId('pdt-cancelled-empty').textContent).toBe('No cancelled products');
+    expect(screen.getByTestId('pdt-cancelled-all').textContent).toBe('CANCELLED · 0');
     // the shared filter bar starts collapsed, like on the other pages; the info line is on the right of its panel
     expect(screen.queryByTestId('filter-bar-info')).toBeNull();
     fireEvent.click(within(screen.getByTestId('pdt-filters')).getByRole('button', { name: /Filters/ }));
@@ -248,12 +261,19 @@ describe('Product Development Plan dashboard', () => {
     await waitFor(() => expect(request).toHaveBeenCalledWith('/tracker/dashboard?familyIds=22', 'test'));
   });
 
-  it('the launch heatmap: totals add up, a cell opens its products, overdue and the toggles', async () => {
+  it('the launch calendar: totals add up, a cell opens its products, overdue and the toggles', async () => {
     respond(DASH);
     render(<PdpPage section="dashboard" />);
-    const heat = await screen.findByTestId('pdt-heatmap');
-    // heatmap total = launched + planned (not canceled) products of the filter
-    expect(screen.getByTestId('pdt-heatmap-total').textContent).toBe('3');
+    const heat = await screen.findByTestId('pdt-calendar');
+    expect(screen.getByText('Launch calendar')).toBeTruthy();
+    expect(screen.queryByText('Launch heatmap')).toBeNull();
+    // calendar total = launched + planned (not cancelled) products of the filter
+    expect(screen.getByTestId('pdt-calendar-total').textContent).toBe('3');
+    // the kind toggles wear the chart's colours; the legend sits next to them
+    const kinds = screen.getByRole('group', { name: 'Launches shown' });
+    expect(within(kinds).getByRole('button', { name: 'Launched' }).getAttribute('data-kind')).toBe('launched');
+    expect(within(kinds).getByRole('button', { name: 'Planned' }).getAttribute('style')).toContain('--kind: var(--ps-color-accent)');
+    expect(screen.getByTestId('pdt-calendar-legend').textContent).toBe('LaunchedPlannedCurrent monthOverdue');
     expect([...heat.querySelectorAll('tbody tr th')].map((x) => x.textContent)).toEqual(['2023', '2024', '2025', '2026', '2027', 'Total']);
     expect(screen.getByTestId('heat-2026-Apr').querySelector('[class*="heatOverdue"]')).toBeTruthy();
     fireEvent.click(screen.getByTestId('heat-2023-May'));
@@ -262,9 +282,37 @@ describe('Product Development Plan dashboard', () => {
     expect(within(drill).getByText('XtraCol One')).toBeTruthy();
     fireEvent.click(within(drill).getByRole('button', { name: 'Close' }));
     fireEvent.click(within(screen.getByRole('group', { name: 'Launches shown' })).getByRole('button', { name: 'Planned' }));
-    expect(screen.getByTestId('pdt-heatmap-total').textContent).toBe('2');
+    expect(screen.getByTestId('pdt-calendar-total').textContent).toBe('2');
     fireEvent.click(within(screen.getByRole('group', { name: 'Columns' })).getByRole('button', { name: 'Quarter' }));
     expect(screen.getByTestId('heat-2027-Q1')).toBeTruthy();
+  });
+
+  it('cancelled by reason: one bar per reason, the most first, adding up to the Cancelled card; a bar opens its products', async () => {
+    const C1 = { ...product('XT-012', 'Old Primer', WP, 'TESTING', 'CANCELLED', null, '2027-03-01'), statusOverride: 'CANCELLED', cancelReasonId: 31, cancelReason: 'Cost too high / not profitable', cancelNote: 'Resin price' };
+    const C2 = { ...product('XT-013', 'Fast Patch', TF, 'IDEA', 'CANCELLED', null, null), statusOverride: 'CANCELLED', cancelReasonId: 31, cancelReason: 'Cost too high / not profitable', cancelNote: null };
+    const C3 = { ...product('XT-014', 'Grout X', TF, 'IDEA', 'CANCELLED', null, null), statusOverride: 'CANCELLED', cancelReasonId: 32, cancelReason: 'Other', cancelNote: null };
+    respond({
+      ...DASH, tracker: [...ALL, C1, C2, C3], totalProducts: 6,
+      kpis: { ...DASH.kpis, total: 6, cancelled: 3 }, kpiCodes: { ...DASH.kpiCodes, cancelled: ['XT-012', 'XT-013', 'XT-014'] },
+      cancelledByReason: [
+        { reasonId: 31, label: 'Cost too high / not profitable', count: 2, codes: ['XT-012', 'XT-013'] },
+        { reasonId: 32, label: 'Other', count: 1, codes: ['XT-014'] },
+      ],
+    });
+    render(<PdpPage section="dashboard" />);
+    const chart = await screen.findByTestId('pdt-cancelled-by-reason');
+    expect(within(chart).getByTestId('pdt-cancelled-all').textContent).toBe('CANCELLED · 3');
+    const bars = within(chart).getAllByRole('button').filter((b) => b.getAttribute('data-testid')?.startsWith('pdt-reason-'));
+    expect(bars.map((b) => b.textContent)).toEqual(['Cost too high / not profitable2', 'Other1']);
+    expect(bars.reduce((n, b) => n + Number(b.querySelector('[class*="reasonCount"]')!.textContent), 0)).toBe(3);
+    expect(bars[0].getAttribute('title')).toBe('Cost too high / not profitable\n2 products · 67% of cancelled\nOld Primer, Fast Patch');
+    fireEvent.click(bars[0]);
+    const drill = await screen.findByTestId('pdt-drill');
+    expect(within(drill).getByText('Cancelled · Cost too high / not profitable')).toBeTruthy();
+    expect(within(drill).getByTestId('pdt-drill-count').textContent).toBe('2 products');
+    // the drill table shows the reason column when it lists cancelled products
+    expect(within(drill).getAllByText('Cancellation reason').length).toBeGreaterThan(0);
+    expect(within(drill).getByText('Cost too high / not profitable · Resin price')).toBeTruthy();
   });
 
   it('a row of the details table opens the product drawer: editable with entry rights, read-only without', { timeout: 15_000 }, async () => {
@@ -395,5 +443,36 @@ describe('Data entry: deleting a product from its drawer', () => {
     const drawer = await screen.findByTestId('pdt-drawer');
     await within(drawer).findByRole('button', { name: 'Edit' });
     expect(within(drawer).queryByRole('button', { name: 'Delete' })).toBeNull();
+  });
+});
+
+describe('Data entry: Cancelled needs a reason (2026-12-06)', () => {
+  it('picking Cancelled shows the required reason list (active reasons only) and an optional note; Set sends both', { timeout: 15_000 }, async () => {
+    request.mockImplementation(async (url: string, _token: string, method = 'GET') => {
+      if (url.startsWith('/tracker/options')) return OPTIONS;
+      if (url.startsWith('/tracker/products/')) {
+        if (method === 'PUT') return {};
+        const p = ALL.find((x) => url.endsWith(x.code))!;
+        return { product: { ...p, description: null, notes: null, comment: null }, history: [], updates: [], blockers: [], audit: { updatedAt: null, updatedBy: null, createdAt: null, createdBy: null, excelUpdatedOn: null, excelUpdatedBy: null } };
+      }
+      if (url.startsWith('/tracker/products')) return { rows: ALL };
+      return { rows: [], items: [], today: '2026-11-18', settings: OPTIONS.settings };
+    });
+    render(<PdpPage section="entry" />);
+    fireEvent.click(await screen.findByText('MonoSeal'));
+    const drawer = await screen.findByTestId('pdt-drawer');
+    const status = await within(drawer).findByRole('combobox', { name: 'Set the status by hand' });
+    expect(within(drawer).queryByTestId('pdt-cancel-reason-select')).toBeNull();
+    fireEvent.change(status, { target: { value: 'CANCELLED' } });
+    const reason = within(drawer).getByTestId('pdt-cancel-reason-select') as HTMLSelectElement;
+    expect([...reason.options].map((o) => o.textContent)).toEqual(['Reason (required)…', 'Cost too high / not profitable', 'Other']);
+    const set = within(drawer).getByRole('button', { name: 'Set by hand' }) as HTMLButtonElement;
+    expect(set.disabled).toBe(true);
+    fireEvent.change(reason, { target: { value: '31' } });
+    fireEvent.change(within(drawer).getByRole('textbox', { name: 'Cancellation note (optional)' }), { target: { value: 'Resin price' } });
+    expect(set.disabled).toBe(false);
+    fireEvent.click(set);
+    await waitFor(() => expect(request).toHaveBeenCalledWith('/tracker/products/XT-011/status', 'test', 'PUT',
+      { status: 'CANCELLED', reason: '', cancelReasonId: 31, cancelNote: 'Resin price' }));
   });
 });

@@ -2,7 +2,8 @@ import ExcelJS from 'exceljs';
 import { getDashboard, getFollowup, listDropdowns } from './trackerService';
 import { type Filters, type FollowupKind } from './rules';
 
-/** Product Development Plan tracker exports (.xlsx): the dashboard (tracker, where we stand, roadmap, open items) and the
+/** Product Development Plan tracker exports (.xlsx): the dashboard (tracker, where we stand, launch calendar, cancelled
+ * by reason, open items) and the
  * follow-up board. The round-trip file in the input format is importService.exportWorkbook. */
 
 const asDate = (d: string | null | undefined) => (d ? new Date(`${d}T00:00:00Z`) : null);
@@ -29,11 +30,11 @@ export async function exportDashboard(filters: Filters): Promise<Buffer> {
   const statusLabel = (code: string | null) => (code ? STATUS_TEXT[code] ?? label('status', code) : 'Not set');
   const workbook = new ExcelJS.Workbook();
 
-  const tracker = sheetOf(workbook, 'Product tracker', [['Code', 9], ['Product', 30], ['Brand', 16], ['Family', 24], ['Subfamily', 22], ['Stage', 14], ['Owner', 20], ['Priority', 10], ['Status', 13], ['Manual status', 13], ['Readiness %', 12], ['Start date', 13], ['Target launch', 14], ['Actual launch', 14], ['Flag', 24]], [13, 14, 15]);
+  const tracker = sheetOf(workbook, 'Product tracker', [['Code', 9], ['Product', 30], ['Brand', 16], ['Family', 24], ['Subfamily', 22], ['Stage', 14], ['Owner', 20], ['Priority', 10], ['Status', 13], ['Manual status', 13], ['Cancellation reason', 30], ['Cancellation note', 30], ['Readiness %', 12], ['Start date', 13], ['Target launch', 14], ['Actual launch', 14], ['Flag', 24]], [15, 16, 17]);
   for (const p of dash.tracker) {
     tracker.addRow([
       p.code, p.name, p.brand, p.family ?? '', p.subfamily ?? '', label('stage', p.stage), p.ownerName ?? 'Not set', label('priority', p.priority) || 'Not set',
-      statusLabel(p.health), p.statusOverride ? `Yes (${p.overrideBy ?? 'unknown'})` : '', p.readinessPct, asDate(p.startDate), asDate(p.targetLaunch), asDate(p.actualLaunch), p.flagLabel ?? '',
+      statusLabel(p.health), p.statusOverride ? `Yes (${p.overrideBy ?? 'unknown'})` : '', p.cancelReason ?? '', p.cancelNote ?? '', p.readinessPct, asDate(p.startDate), asDate(p.targetLaunch), asDate(p.actualLaunch), p.flagLabel ?? '',
     ]);
   }
 
@@ -42,13 +43,16 @@ export async function exportDashboard(filters: Filters): Promise<Buffer> {
   const totals = stand.addRow(['Total', ...dash.stageSummary.stages.map((s) => dash.matrix.totals[s.stage] ?? 0), dash.matrix.total]);
   totals.font = { bold: true };
 
-  const roadmap = sheetOf(workbook, 'Launch roadmap', [['Month', 12], ['Code', 9], ['Product', 30], ['Family', 24], ['Target launch', 14], ['Status', 13]], [5]);
-  for (const m of dash.roadmap.months) for (const p of m.products) roadmap.addRow([m.month, p.code, p.name, p.family ?? '', asDate(p.targetLaunch), statusLabel(p.health)]);
-  roadmap.addRow([]);
-  roadmap.addRow([`Target launch from ${dash.today} to ${dash.roadmap.windowEnd} (next ${dash.settings.upcomingWindowDays} days). ${dash.roadmap.outsideWindow} other not-launched product(s) have a target date outside this window. Readiness is manually estimated.`]);
+  // Cancelled by reason (2026-12-06, replaces the launch roadmap): one row per reason, the most first, with its products
+  const names = new Map(dash.tracker.map((p) => [p.code, p.name]));
+  const cancelled = sheetOf(workbook, 'Cancelled by reason', [['Reason', 34], ['Products', 10], ['% of cancelled', 14], ['Product list', 70]], []);
+  for (const r of dash.cancelledByReason) {
+    cancelled.addRow([r.label, r.count, dash.kpis.cancelled > 0 ? r.count / dash.kpis.cancelled : null, r.codes.map((c) => `${c} ${names.get(c) ?? ''}`.trim()).join(', ')]);
+  }
+  cancelled.getColumn(3).numFmt = '0%';
 
-  // the launch heatmap: one row per year and month, launched (actual date) and planned (target date)
-  const heat = sheetOf(workbook, 'Launch heatmap', [['Year', 8], ['Month', 8], ['Launched', 11], ['Planned', 11], ['Planned overdue', 15], ['Products', 60]], []);
+  // the launch calendar: one row per year and month, launched (actual date) and planned (target date)
+  const heat = sheetOf(workbook, 'Launch calendar', [['Year', 8], ['Month', 8], ['Launched', 11], ['Planned', 11], ['Planned overdue', 15], ['Products', 60]], []);
   for (const y of dash.heatmap.years) for (const c of y.cells) {
     if (c.launched.length + c.planned.length) heat.addRow([y.year, c.month, c.launched.length, c.planned.length, c.overdue.length, [...c.launched, ...c.planned].join(', ')]);
   }
@@ -65,7 +69,7 @@ export async function exportDashboard(filters: Filters): Promise<Buffer> {
     ['Total products', k.total], ['In market', k.inMarket], ['Active (target within 12 months)', k.active],
     ['Planned', k.planned], ['  Planned: no target date', k.plannedNoDate], ['  Planned: target more than 12 months away', k.plannedBeyond], ['  Planned: target date passed', k.plannedPassed],
     ['On track (not launched)', k.onTrack], ['Need attention (at risk + blocked)', k.needAttention],
-    [`Launches in next ${dash.settings.upcomingWindowDays} days`, k.upcomingLaunches], ['Need attention: at risk', k.atRisk], ['Need attention: blocked', k.blocked], ['Canceled', k.canceled],
+    [`Launches in next ${dash.settings.upcomingWindowDays} days`, k.upcomingLaunches], ['Need attention: at risk', k.atRisk], ['Need attention: blocked', k.blocked], ['Cancelled', k.cancelled],
     ['Status not set (not launched)', k.healthNotSet], ['Start date not set', k.startDateNotSet], ['As of', dash.today],
   ] as [string, number | string][]) summary.addRow([n, v]);
   return Buffer.from(await workbook.xlsx.writeBuffer());

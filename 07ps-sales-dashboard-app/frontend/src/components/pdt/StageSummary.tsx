@@ -15,7 +15,7 @@ import s from './Pdt.module.css';
  */
 export function StagePipeline({ tiles, totals, selected, onSelect }: {
   tiles: StageTile[];
-  totals: { total: number; inPipeline: number; inMarket: number; canceled?: number };
+  totals: { total: number; inPipeline: number; inMarket: number; cancelled?: number };
   selected: StageCode | null;
   onSelect: (stage: StageCode) => void;
 }) {
@@ -25,7 +25,7 @@ export function StagePipeline({ tiles, totals, selected, onSelect }: {
   return (
     <div data-testid="pdt-pipeline">
       <p className={s.summaryTotals} data-testid="pdt-stage-totals">
-        <b>{totals.total}</b> products · <b>{totals.inPipeline}</b> in progress · <b>{totals.inMarket}</b> in market{totals.canceled ? <> · <b>{totals.canceled}</b> canceled</> : null}
+        <b>{totals.total}</b> products · <b>{totals.inPipeline}</b> in progress · <b>{totals.inMarket}</b> in market{totals.cancelled ? <> · <b>{totals.cancelled}</b> cancelled</> : null}
       </p>
       <div className={s.flow} role="list" aria-label="Pipeline stages">
         {tiles.map((t, i) => {

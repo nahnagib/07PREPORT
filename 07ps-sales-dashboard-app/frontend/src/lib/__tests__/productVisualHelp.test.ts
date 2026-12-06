@@ -110,8 +110,8 @@ describe('Product pages "?" and "i"', () => {
 
 describe('Product Development Plan "?" and "i" (2026-12-01)', () => {
   const ids = Object.keys(VISUAL_HELP).filter((id) => id.startsWith('productDevelopment.')) as VisualHelpId[];
-  it('the page "?", every card, the funnel, the heatmap, the Status filter and field have a one or two line definition', () => {
-    for (const id of ['page', 'total', 'inMarket', 'active', 'planned', 'onTrack', 'needAttention', 'canceled', 'upcoming', 'funnel', 'heatmap', 'statusFilter', 'statusField']) {
+  it('the page "?", every card, the funnel, the launch calendar, cancelled by reason, the Status filter and field have a one or two line definition', () => {
+    for (const id of ['page', 'total', 'inMarket', 'active', 'planned', 'onTrack', 'needAttention', 'cancelled', 'upcoming', 'funnel', 'launchCalendar', 'cancelledByReason', 'statusFilter', 'statusField']) {
       expect(ids, id).toContain(`productDevelopment.${id}`);
     }
     for (const id of ids) expect(vh(id).help!.definition.length, id).toBeLessThanOrEqual(200);

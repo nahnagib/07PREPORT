@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 // parseWorkbook needs no database; the pool module is replaced so importing the service never connects.
 vi.mock('../../../db/pool', () => ({ pool: {} }));
 
-import { parseWorkbook } from '../importService';
+import { parseWorkbook, resolveCancelReason } from '../importService';
 import { familyStageMatrix, STAGES, type Product } from '../rules';
 
 /**
@@ -177,20 +177,61 @@ describe('row validation', () => {
 });
 
 describe('Status, Start date and the renamed stage (2026-12-01)', () => {
-  it('reads Status (Blocked / Canceled set by hand), Start date, and "Launch ready" as Pre launch activities', async () => {
+  it('reads Status (Blocked / Cancelled set by hand), Start date, and "Launch ready" as Pre launch activities', async () => {
     const headers = PRODUCT_HEADERS.map((h) => (h === 'Health' ? 'Status' : h === 'Project type' ? 'Start date' : h));
     const parsed = await parseWorkbook(await book({ productHeaders: headers, products: [
       row({ 0: 'XT-001', 5: 'Launch ready', 6: 'Blocked', 12: d('2026-02-01') }),
-      row({ 0: 'XT-002', 6: 'Canceled', 12: null }),
+      row({ 0: 'XT-002', 6: 'Cancelled', 12: null }),
       row({ 0: 'XT-003', 6: 'On Track', 12: null }),
     ] }));
     expect(parsed.errors).toEqual([]);
-    expect(parsed.products.map((p) => [p.stage, p.health])).toEqual([['LAUNCH_READY', 'BLOCKED'], ['TESTING', 'CANCELED'], ['TESTING', null]]);
+    expect(parsed.products.map((p) => [p.stage, p.health])).toEqual([['LAUNCH_READY', 'BLOCKED'], ['TESTING', 'CANCELLED'], ['TESTING', null]]);
     expect(parsed.products[0].startDate).toBe('2026-02-01');
   });
   it('a file without Status / Health / Project type / Start date still imports (they are optional)', async () => {
     const headers = PRODUCT_HEADERS.filter((h) => !['Health', 'Project type'].includes(h));
     const parsed = await parseWorkbook(await book({ productHeaders: headers, products: [] }));
     expect(parsed.errors).toEqual([]);
+  });
+});
+
+describe('Cancelled and its reason (2026-12-06)', () => {
+  it('an old file\'s "Canceled" (one L) imports as Cancelled; the reason and note columns are read when present', async () => {
+    const headers = [...PRODUCT_HEADERS.map((h) => (h === 'Health' ? 'Status' : h)), 'Cancellation reason', 'Cancellation note'];
+    const parsed = await parseWorkbook(await book({ productHeaders: headers, products: [
+      [...row({ 0: 'XT-001', 6: 'Canceled' }), 'Strategy change', 'Board, March'],
+      [...row({ 0: 'XT-002', 6: 'cancelled' }), null, null],
+    ] }));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.products.map((p) => [p.health, p.cancelReason, p.cancelNote])).toEqual([['CANCELLED', 'Strategy change', 'Board, March'], ['CANCELLED', null, null]]);
+    // a file without the columns: undefined (the product keeps its reason, a new cancellation gets "Other")
+    const old = await parseWorkbook(await book({ products: [row({ 6: 'Canceled' })] }));
+    expect([old.products[0].health, old.products[0].cancelReason, old.products[0].cancelNote]).toEqual(['CANCELLED', undefined, undefined]);
+  });
+
+  const REASONS = [
+    { valueId: 51, code: 'STRATEGY', label: 'Strategy change', active: true },
+    { valueId: 52, code: 'COST', label: 'Cost too high / not profitable', active: true },
+    { valueId: 53, code: 'OLD', label: 'Old reason', active: false },
+    { valueId: 59, code: 'OTHER', label: 'Other', active: true },
+  ];
+  it('matches the list by name in any case (or its code); unknown = Other with the text in the note and a warning', () => {
+    expect(resolveCancelReason('  STRATEGY   change ', 'x', null, REASONS)).toEqual({ reasonId: 51, note: 'x' });
+    expect(resolveCancelReason('cost', undefined, null, REASONS)).toEqual({ reasonId: 52, note: null });
+    const unknown = resolveCancelReason('Budget cut', 'Q3', null, REASONS);
+    expect([unknown.reasonId, unknown.note]).toEqual([59, 'Budget cut · Q3']);
+    expect(unknown.warning).toContain('"Budget cut" is not in the Cancellation reasons list');
+  });
+  it('a blank reason keeps the product\'s current one, else Other with a warning', () => {
+    expect(resolveCancelReason(null, undefined, { reasonId: 52, note: 'kept' }, REASONS)).toEqual({ reasonId: 52, note: 'kept' });
+    expect(resolveCancelReason(undefined, 'new note', { reasonId: 52, note: 'kept' }, REASONS)).toEqual({ reasonId: 52, note: 'new note' });
+    const none = resolveCancelReason(undefined, undefined, null, REASONS);
+    expect([none.reasonId, none.note, none.warning]).toEqual([59, null, 'No cancellation reason: set to "Other".']);
+  });
+  it('a deactivated reason stays on a product that has it, but is not picked for a new one', () => {
+    expect(resolveCancelReason('Old reason', undefined, { reasonId: 53, note: 'n' }, REASONS)).toEqual({ reasonId: 53, note: 'n' });
+    const fresh = resolveCancelReason('Old reason', undefined, null, REASONS);
+    expect([fresh.reasonId, fresh.note]).toEqual([59, 'Old reason']);
+    expect(fresh.warning).toContain('deactivated');
   });
 });

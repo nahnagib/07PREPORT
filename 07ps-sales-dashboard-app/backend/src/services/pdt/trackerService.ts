@@ -6,6 +6,7 @@ import { PdpError, notFound } from '../pdp/errors';
 import {
   BLOCKER_KINDS,
   BLOCKER_STATUSES,
+  CANCELLED,
   DEFAULT_SETTINGS,
   FLAG_LABEL,
   HEALTHS,
@@ -16,7 +17,7 @@ import {
   UNASSIGNED_BRAND,
   applyFilters,
   buildFollowup,
-  buildRoadmap,
+  cancelledByReason,
   businessToday,
   computeKpis,
   familyStageMatrix,
@@ -96,9 +97,12 @@ export async function updateSettings(input: Body, uid: number): Promise<Settings
   return after;
 }
 
-export type ListKey = 'stage' | 'status' | 'priority' | 'category' | 'family' | 'project_type' | 'brand';
-/** Lists admins add to (2026-12-01, Admin > Product Development Settings): stages, statuses, families, brands. */
-export const EDITABLE_LISTS: readonly ListKey[] = ['stage', 'status', 'family', 'brand'];
+export type ListKey = 'stage' | 'status' | 'priority' | 'category' | 'family' | 'project_type' | 'brand' | 'cancel_reason';
+/** Lists admins add to (2026-12-01, Admin > Product Development Settings): stages, statuses, families, brands and
+ * (2026-12-06) cancellation reasons. */
+export const EDITABLE_LISTS: readonly ListKey[] = ['stage', 'status', 'family', 'brand', 'cancel_reason'];
+/** The built-in cancellation reason (0085): unknown / missing reasons go there; it cannot be deleted or deactivated. */
+export const OTHER_CANCEL_REASON = 'OTHER';
 
 export interface DropdownValue {
   value_id: number;
@@ -120,7 +124,7 @@ export interface DropdownValue {
 export async function listDropdowns(db: Db = pool, withUsage = false): Promise<DropdownValue[]> {
   const usage = withUsage
     ? `, CASE WHEN d.list_key = 'brand' THEN (SELECT COUNT(*) FROM pdt_product p WHERE p.deleted_at IS NULL AND p.brand = d.label)
-         ELSE (SELECT COUNT(*) FROM pdt_product p WHERE p.deleted_at IS NULL AND d.value_id IN (p.family_id, p.priority_id, p.stage_id, p.status_override_id)) END AS usage_count`
+         ELSE (SELECT COUNT(*) FROM pdt_product p WHERE p.deleted_at IS NULL AND d.value_id IN (p.family_id, p.priority_id, p.stage_id, p.status_override_id, p.cancel_reason_id)) END AS usage_count`
     : '';
   // Project type (0081) is no longer shown or edited (2026-12-01): its column stays for old files, ignored.
   return rows<DropdownValue>(
@@ -129,7 +133,7 @@ export async function listDropdowns(db: Db = pool, withUsage = false): Promise<D
             d.counts_need_attention${usage}
        FROM pdt_dropdown_value d
       WHERE d.list_key NOT IN ('category', 'project_type', 'health')
-      ORDER BY FIELD(d.list_key, 'stage', 'status', 'priority', 'family', 'brand'), d.sort_order, d.label`,
+      ORDER BY FIELD(d.list_key, 'stage', 'status', 'priority', 'family', 'brand', 'cancel_reason'), d.sort_order, d.label`,
   );
 }
 
@@ -176,16 +180,16 @@ async function newCode(db: Db, listKey: string, label: string): Promise<string> 
 }
 
 /**
- * Admins add stages, statuses (manual only), families and brands (2026-12-01). Priority is fixed. A new stage goes
- * before the Launched stage (the Launched stage stays last).
+ * Admins add stages, statuses (manual only), families, brands (2026-12-01) and cancellation reasons (2026-12-06). Priority
+ * is fixed. A new stage goes before the Launched stage (the Launched stage stays last).
  */
 export async function createDropdown(input: Body, uid: number, db: Db = pool): Promise<DropdownValue> {
   const listKey = input.listKey as ListKey;
-  if (!EDITABLE_LISTS.includes(listKey)) throw fail('dropdown.fixedList', 'Stages, statuses, families and brands can be added; priority is a fixed list.', 'listKey');
+  if (!EDITABLE_LISTS.includes(listKey)) throw fail('dropdown.fixedList', 'Stages, statuses, families, brands and cancellation reasons can be added; priority is a fixed list.', 'listKey');
   const label = labelOf(input.label);
   await assertLabelFree(db, listKey, label);
   const description = typeof input.description === 'string' && input.description.trim() ? input.description.trim().slice(0, 500) : null;
-  const code = listKey === 'stage' || listKey === 'status' ? await newCode(db, listKey, label) : null;
+  const code = listKey === 'stage' || listKey === 'status' || listKey === 'cancel_reason' ? await newCode(db, listKey, label) : null;
   let sort: number;
   if (listKey === 'stage') {
     const launch = await one<{ sort_order: number }>(db, "SELECT sort_order FROM pdt_dropdown_value WHERE list_key = 'stage' AND is_launch_stage = 1");
@@ -232,6 +236,7 @@ export async function updateDropdown(id: number, input: Body, uid: number, today
     if (existing.list_key === 'priority') throw fail('dropdown.fixedValue', 'Priority values cannot be deactivated.', 'isActive');
     if (existing.list_key === 'stage' && existing.is_launch_stage) throw fail('dropdown.launchStage', 'The Launched stage cannot be deactivated.', 'isActive');
     if (existing.list_key === 'status' && ['ON_TRACK', 'AT_RISK'].includes(existing.code ?? '')) throw fail('dropdown.ruleStatus', 'On Track and At Risk cannot be deactivated: the automatic rule uses them.', 'isActive');
+    if (existing.list_key === 'cancel_reason' && existing.code === OTHER_CANCEL_REASON) throw fail('dropdown.otherReason', '"Other" stays active: unknown reasons go there.', 'isActive');
     if (existing.list_key === 'stage') {
       const inUse = await one<{ n: number }>(pool, 'SELECT COUNT(*) AS n FROM pdt_product WHERE deleted_at IS NULL AND stage_id = ?', [id]);
       if (Number(inUse?.n ?? 0) > 0) {
@@ -266,10 +271,10 @@ export async function updateDropdown(id: number, input: Body, uid: number, today
 export async function deleteDropdown(id: number, uid: number): Promise<void> {
   const existing = await one<DropdownValue>(pool, 'SELECT * FROM pdt_dropdown_value WHERE value_id = ?', [id]);
   if (!existing) throw notFound('dropdown');
-  if (existing.is_builtin || existing.list_key === 'priority') throw fail('dropdown.fixedValue', 'Built-in stages and statuses and the priority values cannot be deleted. Deactivate them instead.');
+  if (existing.is_builtin || existing.list_key === 'priority') throw fail('dropdown.fixedValue', 'Built-in stages, statuses and reasons and the priority values cannot be deleted. Deactivate them instead.');
   const used = existing.list_key === 'brand'
     ? await one<{ n: number }>(pool, 'SELECT COUNT(*) AS n FROM pdt_product WHERE brand = ?', [existing.label])
-    : await one<{ n: number }>(pool, `SELECT (SELECT COUNT(*) FROM pdt_product WHERE ? IN (family_id, category_id, stage_id, status_override_id))
+    : await one<{ n: number }>(pool, `SELECT (SELECT COUNT(*) FROM pdt_product WHERE ? IN (family_id, category_id, stage_id, status_override_id, cancel_reason_id))
         + (SELECT COUNT(*) FROM pdt_stage_history WHERE ? IN (from_stage_id, to_stage_id)) + (SELECT COUNT(*) FROM pdt_status_update WHERE health_id = ?) AS n`, [id, id, id]);
   if (Number(used?.n ?? 0) > 0) throw fail('dropdown.inUse', 'Products use this value (history and deleted ones included). Deactivate it instead.');
   await exec(pool, 'DELETE FROM pdt_dropdown_value WHERE value_id = ?', [id]);
@@ -337,6 +342,9 @@ interface ProductDbRow {
   status_override_by_name: string | null;
   status_override_at: unknown;
   status_override_reason: string | null;
+  cancel_reason_id: number | null;
+  cancel_reason: string | null;
+  cancel_note: string | null;
   start_date: unknown;
   readiness_pct: number | null;
   target_launch: unknown;
@@ -353,6 +361,7 @@ const PRODUCT_SELECT = `
   SELECT p.product_id, p.code, p.name, p.family_id, f.label AS family, p.subfamily, p.brand, p.owner_user_id, p.owner_name,
          pr.code AS priority, st.code AS stage, so.code AS status_override,
          COALESCE(ou.display_name, p.status_override_by_name) AS status_override_by_name, p.status_override_at, p.status_override_reason,
+         p.cancel_reason_id, cr.label AS cancel_reason, p.cancel_note,
          p.start_date, p.readiness_pct, p.target_launch, p.actual_launch,
          p.next_step, p.next_step_due, p.health_review_required, p.stage_since, p.last_update_at, p.created_at
     FROM pdt_product p
@@ -361,6 +370,7 @@ const PRODUCT_SELECT = `
     LEFT JOIN pdt_dropdown_value pr ON pr.value_id = p.priority_id
     LEFT JOIN pdt_dropdown_value so ON so.value_id = p.status_override_id
     LEFT JOIN app_user ou ON ou.user_id = p.status_override_by
+    LEFT JOIN pdt_dropdown_value cr ON cr.value_id = p.cancel_reason_id
    WHERE p.deleted_at IS NULL`;
 
 /** created_at is a UTC instant; its business-zone date starts the stale clock. */
@@ -401,6 +411,10 @@ function toProduct(r: ProductDbRow, cfg: StageConfig = DEFAULT_STAGE_CONFIG, tod
     overrideBy: r.status_override_by_name,
     overrideAt: isoDateTime(r.status_override_at),
     overrideReason: r.status_override_reason,
+    // the reason only while the product is cancelled (a manual status changed since keeps nothing stale on screen)
+    cancelReasonId: r.status_override === CANCELLED ? r.cancel_reason_id : null,
+    cancelReason: r.status_override === CANCELLED ? r.cancel_reason : null,
+    cancelNote: r.status_override === CANCELLED ? r.cancel_note : null,
     startDate,
     readinessPct: r.readiness_pct === null ? null : Number(r.readiness_pct),
     targetLaunch,
@@ -550,8 +564,6 @@ export async function getDashboard(filters: Filters, today = businessToday()) {
   const byId = new Map(products.map((p) => [p.productId, p]));
   const productCards = cards(products, inView, today, settings);
   const stageList = cfg.codes.map((c) => dropdowns.find((d) => d.list_key === 'stage' && d.code === c)!).filter(Boolean);
-  // The roadmap shows exactly the "Launches in next N days" products (same window, same rule).
-  const roadmap = buildRoadmap(products, today, settings.upcomingWindowDays);
   // The stage tiles keep every stage visible while one is selected: the same filters without the stage filter.
   const summarySet = filters.stages.length ? applyFilters(all, { ...filters, stages: [] }) : products;
   const summaryKpis = computeKpis(summarySet, today, settings, needAttention);
@@ -573,24 +585,21 @@ export async function getDashboard(filters: Filters, today = businessToday()) {
         color: stageList.find((x) => x.code === st.stage)?.color ?? '#8a94a6',
         // The pipeline tooltip: the first products of the stage (nearest target first; launched: latest launch first).
         top: summarySet
-          .filter((p) => p.stage === st.stage && p.health !== 'CANCELED')
+          .filter((p) => p.stage === st.stage && p.health !== 'CANCELLED')
           .sort((x, y) => (st.stage === cfg.launch ? (y.actualLaunch ?? '').localeCompare(x.actualLaunch ?? '') : (x.targetLaunch ?? '9999').localeCompare(y.targetLaunch ?? '9999')))
           .slice(0, 5)
           .map((p) => ({ code: p.code, name: p.name, date: st.stage === cfg.launch ? p.actualLaunch : p.targetLaunch })),
       })),
       // In pipeline = every product not launched yet (Active + Planned), so total = in pipeline + in market.
-      // canceled products are not in progress: In pipeline = Active + Planned (canceled out), Total keeps them
-      totals: { total: summaryKpis.total, inPipeline: summaryKpis.active + summaryKpis.planned, inMarket: summaryKpis.inMarket, canceled: summaryKpis.canceled },
+      // cancelled products are not in progress: In pipeline = Active + Planned (cancelled out), Total keeps them
+      totals: { total: summaryKpis.total, inPipeline: summaryKpis.active + summaryKpis.planned, inMarket: summaryKpis.inMarket, cancelled: summaryKpis.cancelled },
     },
     pipeline: stageList.map((st) => ({ stage: st.code as StageCode, label: st.label, color: st.color, products: productCards.filter((p) => p.stage === st.code) })),
     // The matrix lists every family even under a family filter, so the selected row stays in context.
     matrix: familyStageMatrix(products, families, cfg.codes),
     tracker: productCards,
-    roadmap: {
-      months: roadmap.months.map((m) => ({ month: m.month, products: m.products.map((p) => ({ code: p.code, name: p.name, family: p.family, targetLaunch: p.targetLaunch, health: p.health })) })),
-      outsideWindow: roadmap.outsideWindow,
-      windowEnd: roadmap.windowEnd,
-    },
+    // Cancelled by reason (2026-12-06, replaces the launch roadmap): the Cancelled card's products by reason.
+    cancelledByReason: cancelledByReason(products, dropdowns.filter((d) => d.list_key === 'cancel_reason')),
     heatmap: launchHeatmap(products, today),
     blockers: openBlockers(inView, today).map((b) => ({ ...b, productCode: byId.get(b.productId)!.code, productName: byId.get(b.productId)!.name })),
   };
@@ -901,27 +910,44 @@ export async function deleteProduct(code: string, uid: number): Promise<void> {
 }
 
 /**
- * Manual status (2026-12-01): Admin / Data editor force any status (On Track, At Risk, Blocked, Canceled or an added one);
+ * Manual status (2026-12-01): Admin / Data editor force any status (On Track, At Risk, Blocked, Cancelled or an added one);
  * `status: null` = Reset to automatic. Stored apart from the automatic status, with who / when / why.
+ * Cancelled (2026-12-06) needs `cancelReasonId`: an active reason of the admin list (the product's current reason is kept
+ * even when it was deactivated since), with an optional `cancelNote`. Any other status clears the reason.
  */
 export async function setStatusOverride(code: string, input: Body, uid: number, today = businessToday()) {
   const before = await getProduct(code, today);
   const p = before.product;
   if (p.launched) throw fail('status.launched', 'A launched product has no status.', 'status');
   let overrideId: number | null = null;
+  let status: string | null = null;
   if (input.status !== null && input.status !== undefined && input.status !== '') {
-    const r = await one<{ value_id: number }>(pool, "SELECT value_id FROM pdt_dropdown_value WHERE list_key = 'status' AND is_active = 1 AND code = ?", [String(input.status)]);
+    const r = await one<{ value_id: number; code: string }>(pool, "SELECT value_id, code FROM pdt_dropdown_value WHERE list_key = 'status' AND is_active = 1 AND code = ?", [String(input.status)]);
     if (!r) throw fail('status.invalid', 'Pick a status from the list.', 'status');
     overrideId = r.value_id;
+    status = r.code;
   }
   const reason = overrideId ? text(input.reason, 500, 'reason') : null;
+  const cancel = status === CANCELLED ? await cancelReasonOf(input, p.cancelReasonId ?? null) : { reasonId: null, note: null };
   const user = await one<{ display_name: string }>(pool, 'SELECT display_name FROM app_user WHERE user_id = ?', [uid]);
   await exec(pool, `UPDATE pdt_product SET status_override_id = ?, status_override_by = ?, status_override_by_name = ?, status_override_at = IF(? IS NULL, NULL, UTC_TIMESTAMP()),
-      status_override_reason = ?, updated_by = ? WHERE product_id = ?`,
-  [overrideId, overrideId ? uid : null, overrideId ? user?.display_name ?? null : null, overrideId, reason, uid, p.productId]);
+      status_override_reason = ?, cancel_reason_id = ?, cancel_note = ?, updated_by = ? WHERE product_id = ?`,
+  [overrideId, overrideId ? uid : null, overrideId ? user?.display_name ?? null : null, overrideId, reason, cancel.reasonId, cancel.note, uid, p.productId]);
   const after = await getProduct(code, today);
-  await auditProduct(code, 'UPDATE', uid, { status: p.health, override: p.statusOverride }, { status: after.product.health, override: after.product.statusOverride, reason });
+  await auditProduct(code, 'UPDATE', uid, { status: p.health, override: p.statusOverride, cancelReasonId: p.cancelReasonId, cancelNote: p.cancelNote },
+    { status: after.product.health, override: after.product.statusOverride, reason, cancelReasonId: cancel.reasonId, cancelNote: cancel.note });
   return after;
+}
+
+/** The cancellation reason of a request: required, from the list; a deactivated reason only when it is the current one. */
+async function cancelReasonOf(input: Body, current: number | null): Promise<{ reasonId: number; note: string | null }> {
+  const id = Number(input.cancelReasonId);
+  if (input.cancelReasonId === undefined || input.cancelReasonId === null || input.cancelReasonId === '' || !Number.isInteger(id)) {
+    throw fail('cancelReason.required', 'Pick the reason for the cancellation.', 'cancelReasonId');
+  }
+  const r = await one<{ value_id: number; is_active: number }>(pool, "SELECT value_id, is_active FROM pdt_dropdown_value WHERE list_key = 'cancel_reason' AND value_id = ?", [id]);
+  if (!r || (!r.is_active && r.value_id !== current)) throw fail('cancelReason.invalid', 'Pick a reason from the list.', 'cancelReasonId');
+  return { reasonId: r.value_id, note: text(input.cancelNote, 500, 'cancelNote') };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

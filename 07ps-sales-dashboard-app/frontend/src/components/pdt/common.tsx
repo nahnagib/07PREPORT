@@ -5,7 +5,7 @@ import { FilterBar as SharedFilterBar } from '../FilterBar';
 import { usePdp } from '../../lib/pdp/hooks';
 import { Pin } from 'lucide-react';
 import { vh } from '../../lib/visualHelp';
-import { EMPTY_FILTERS, NOT_SET, STATUS_LAUNCHED, STATUS_NOT_SET, TRACKER, countActiveFilters, type DropdownValue, type Filters, type HealthCode, type Options, type PriorityCode, type Product, type StageCode } from '../../lib/pdt/api';
+import { EMPTY_FILTERS, NOT_SET, STATUS_CANCELLED, STATUS_LAUNCHED, STATUS_NOT_SET, TRACKER, countActiveFilters, type DropdownValue, type Filters, type HealthCode, type Options, type PriorityCode, type Product, type StageCode } from '../../lib/pdt/api';
 import s from './Pdt.module.css';
 
 /** The tracker's /options (lists, settings, owners, subfamilies, today). */
@@ -21,6 +21,8 @@ export interface Lookup {
   priorities: DropdownValue[];
   families: DropdownValue[];
   brands: DropdownValue[];
+  /** Cancellation reasons (2026-12-06), every one (a deactivated reason still names old products). */
+  cancelReasons: DropdownValue[];
   /** The Launched stage's code. */
   launchStage: string;
   of: (list: DropdownValue['list_key'], code: string | null | undefined) => DropdownValue | undefined;
@@ -39,6 +41,7 @@ export function useLookup(options: Options | null): Lookup {
       priorities: byList('priority'),
       families: byList('family'),
       brands: byList('brand').filter((x) => x.is_active),
+      cancelReasons: byList('cancel_reason'),
       launchStage: options?.launchStage ?? all.find((d) => d.list_key === 'stage' && d.is_launch_stage)?.code ?? 'LAUNCHED',
       of,
       label: (list, code) => of(list, code)?.label ?? code ?? '',
@@ -55,9 +58,6 @@ export function fmtDay(v: string | null | undefined): string {
   const [y, m, d] = v.slice(0, 10).split('-');
   return `${d} ${MONTHS[Number(m) - 1]} ${y}`;
 }
-
-/** 'YYYY-MM' -> 'NOV 2026'. */
-export const fmtMonth = (v: string): string => `${MONTHS[Number(v.slice(5, 7)) - 1].toUpperCase()} ${v.slice(0, 4)}`;
 
 /** An ISO instant -> '18 Nov 2026 14:05' in the viewer's zone. */
 export function fmtStamp(v: string | null | undefined): string {
@@ -80,19 +80,26 @@ export function Chip({ color, children, title }: { color: string; children: Reac
 
 /**
  * Status chip (was Health, 2026-12-01). "Status not set" (no start date / target launch) in a neutral dashed chip, "—"
- * for a launched product, and a pin when the status was set by hand (tooltip: who, when, why).
+ * for a launched product, and a pin when the status was set by hand (tooltip: who, when, why). A Cancelled chip's
+ * tooltip names the cancellation reason and note (2026-12-06).
  */
-export function HealthChip({ code, lookup, product }: { code: HealthCode | null; lookup: Lookup; product?: Pick<Product, 'statusOverride' | 'overrideBy' | 'overrideAt' | 'overrideReason'> }) {
+export function HealthChip({ code, lookup, product }: { code: HealthCode | null; lookup: Lookup; product?: Pick<Product, 'statusOverride' | 'overrideBy' | 'overrideAt' | 'overrideReason' | 'cancelReason' | 'cancelNote'> }) {
   if (code === STATUS_LAUNCHED) return <span className={s.muted} title="Launched: no status">—</span>;
   if (!code || code === STATUS_NOT_SET) return <span className={s.chipUnset} title="Needs a start date and a target launch date">Status not set</span>;
   const v = lookup.of('status', code);
   const manual = product?.statusOverride ? manualNote(product) : null;
+  const reason = code === STATUS_CANCELLED && product ? cancelText(product) : null;
   return (
     <span className={s.statusWrap}>
-      <Chip color={v?.color ?? '#8a94a6'}>{v?.label ?? code}</Chip>
+      <Chip color={v?.color ?? '#8a94a6'} title={reason ?? undefined}>{v?.label ?? code}</Chip>
       {manual && <span className={s.pin} title={manual} aria-label={manual} data-testid="status-manual"><Pin size={11} aria-hidden /></span>}
     </span>
   );
+}
+
+/** "Reason: Strategy change · Board decision in March" (a Cancelled product). */
+export function cancelText(p: Pick<Product, 'cancelReason' | 'cancelNote'>): string {
+  return [`Reason: ${p.cancelReason ?? 'not recorded'}`, p.cancelNote].filter(Boolean).join(' · ');
 }
 
 /** "Set by hand by Omar Ali on 01 Dec 2026 14:05 · Waiting for raw material". */

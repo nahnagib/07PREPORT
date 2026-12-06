@@ -191,6 +191,24 @@ function PreviewView({ preview, lookup, onConfirm, onCancel, busy, canConfirm }:
         Lists: {c.families.inFile} families ({c.families.new} new, {c.families.changed} description changes).
       </p>
 
+      {(preview.warnings ?? []).length > 0 && (
+        <>
+          <h3 className={s.cardTitle} style={{ fontSize: 14, margin: '18px 0 10px', color: 'var(--ps-color-watch)' }}>
+            Warnings ({preview.warnings!.length}): imported, worth a look
+          </h3>
+          <div className={s.tableWrap}>
+            <table className={s.table} data-testid="pdt-import-warnings">
+              <thead><tr><th>Sheet</th><th>Row</th><th>Column</th><th>What happens</th></tr></thead>
+              <tbody>
+                {preview.warnings!.map((w, i) => (
+                  <tr key={i}><td>{w.sheet}</td><td>{w.row || '—'}</td><td>{w.field}</td><td>{w.message}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
       {preview.errors.length > 0 && (
         <>
           <h3 className={s.cardTitle} style={{ fontSize: 14, margin: '18px 0 10px', color: 'var(--ps-color-alert)' }}>Errors to fix in Excel before importing</h3>

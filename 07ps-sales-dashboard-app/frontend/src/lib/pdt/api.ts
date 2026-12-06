@@ -15,11 +15,13 @@ export const UNASSIGNED_BRAND = 'Unassigned';
 
 /** Stage and status codes come from the admin lists (2026-12-01): the built-in ones plus any an admin adds. */
 export type StageCode = string;
-/** Status (was Health): ON_TRACK / AT_RISK (automatic), BLOCKED / CANCELED (manual) or an added manual one; LAUNCHED =
+/** Status (was Health): ON_TRACK / AT_RISK (automatic), BLOCKED / CANCELLED (manual) or an added manual one; LAUNCHED =
  * a launched product (no status, "—"); NOT_SET = no start date or target launch. */
 export type HealthCode = string;
 export const STATUS_LAUNCHED = 'LAUNCHED';
 export const STATUS_NOT_SET = 'NOT_SET';
+/** The manual status that needs a cancellation reason (2026-12-06). */
+export const STATUS_CANCELLED = 'CANCELLED';
 export type PriorityCode = 'HIGH' | 'MEDIUM' | 'LOW';
 export type ProjectTypeCode = 'PLANNED' | 'UNPLANNED' | 'INNOVATION' | 'REFORMULATION';
 export type BlockerKind = 'BLOCKER' | 'DECISION';
@@ -28,7 +30,7 @@ export type FlagCode = 'OPEN_BLOCKER' | 'TARGET_PASSED' | 'HEALTH_NOT_SET' | 'LA
 
 export interface DropdownValue {
   value_id: number;
-  list_key: 'stage' | 'status' | 'priority' | 'family' | 'brand';
+  list_key: 'stage' | 'status' | 'priority' | 'family' | 'brand' | 'cancel_reason';
   code: string | null;
   label: string;
   description: string | null;
@@ -89,6 +91,10 @@ export interface Product {
   overrideBy?: string | null;
   overrideAt?: string | null;
   overrideReason?: string | null;
+  /** Cancelled (2026-12-06): the reason from the admin list (required) and an optional note. */
+  cancelReasonId?: number | null;
+  cancelReason?: string | null;
+  cancelNote?: string | null;
   startDate?: string | null;
   readinessPct: number | null;
   targetLaunch: string | null;
@@ -139,7 +145,7 @@ export interface Kpis {
   /** Need attention split. */
   atRisk: number;
   blocked: number;
-  canceled: number;
+  cancelled: number;
   upcomingLaunches: number;
   /** Status not set (no start date or target launch). */
   healthNotSet: number;
@@ -148,9 +154,9 @@ export interface Kpis {
   targetPassed: number;
 }
 
-export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'canceled' | 'upcomingLaunches' | 'healthNotSet' | 'startDateNotSet' | 'otherStatus';
+export type KpiKey = 'total' | 'inMarket' | 'active' | 'planned' | 'onTrack' | 'needAttention' | 'cancelled' | 'upcomingLaunches' | 'healthNotSet' | 'startDateNotSet' | 'otherStatus';
 
-/** One month of the launch heatmap: launched (actual date), planned (target date, not canceled), planned overdue. */
+/** One month of the launch heatmap: launched (actual date), planned (target date, not cancelled), planned overdue. */
 export interface HeatmapCell { month: number; launched: string[]; planned: string[]; overdue: string[] }
 
 export interface StageTile {
@@ -189,7 +195,8 @@ export interface Dashboard {
   pipeline:{ stage: StageCode; label: string; color: string; products: Product[] }[];
   matrix: { rows: MatrixRow[]; totals: Record<StageCode, number>; total: number };
   tracker: Product[];
-  roadmap: { months: { month: string; products: { code: string; name: string; family: string | null; targetLaunch: string; health: HealthCode | null }[] }[]; outsideWindow: number; windowEnd: string };
+  /** The Cancelled card's products by the reason picked (2026-12-06): the most first, no empty reason. */
+  cancelledByReason: { reasonId: number | null; label: string; count: number; codes: string[] }[];
   heatmap: { years: { year: number; cells: HeatmapCell[] }[] };
   needAttentionStatuses?: string[];
   stageCount?: number;
@@ -270,6 +277,8 @@ export interface ImportPreview {
     families: { inFile: number; new: number; changed: number };
   };
   errors: ImportError[];
+  /** Imported anyway, worth a look (a cancellation reason set to "Other"). Optional for older responses. */
+  warnings?: ImportError[];
   products: { code: string; name: string; action: 'new' | 'changed' | 'unchanged'; fields: string[]; stageFrom: StageCode | null; stageTo: StageCode }[];
   missingFromFile: { code: string; name: string }[];
   healthForced: string[];

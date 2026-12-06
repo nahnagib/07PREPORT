@@ -21,7 +21,7 @@ import { confirmImport, exportWorkbook, importHistory, previewImport } from '../
  * The drop-down lists and the follow-up settings are Admin-role only (like the Kaizen drop-downs).
  *
  *   GET    /options                         lists, settings, owner pickers, today
- *   GET    /dashboard?<filters>             KPIs, pipeline, tracker, roadmap, open blockers & decisions
+ *   GET    /dashboard?<filters>             KPIs, pipeline, tracker, launch calendar, cancelled by reason, open blockers & decisions
  *   GET    /dashboard/export?<filters>      .xlsx
  *   GET    /products?<filters>              the register
  *   GET    /products/:code                  details, stage timeline, updates, blockers, last updated by
@@ -157,7 +157,8 @@ r.delete('/products/:code', requirePermission(ENTRY, 'delete'), h(async (req) =>
   return { success: true };
 }));
 r.post('/products/:code/stage', requirePermission(ENTRY, 'edit'), h((req) => svc.changeStage(codeParam(req), req.body ?? {}, uid(req))));
-// Manual status (2026-12-01): Admin or Data editor (entry Edit). PUT { status, reason } forces it, DELETE = Reset to automatic.
+// Manual status (2026-12-01): Admin or Data editor (entry Edit). PUT { status, reason } forces it (Cancelled also needs
+// { cancelReasonId, cancelNote? }, 2026-12-06), DELETE = Reset to automatic.
 r.put('/products/:code/status', requirePermission(ENTRY, 'edit'), h((req) => svc.setStatusOverride(codeParam(req), req.body ?? {}, uid(req))));
 r.delete('/products/:code/status', requirePermission(ENTRY, 'edit'), h((req) => svc.setStatusOverride(codeParam(req), { status: null }, uid(req))));
 

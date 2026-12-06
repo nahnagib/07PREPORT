@@ -132,12 +132,12 @@ empty state.
   otherwise. Launched stage: no status ("—"). No start date or target: "Not set".
 - **Manual status**: Admin or entry Edit (Data editor) sets any status (`PUT /tracker/products/:code/status`
   `{ status, reason }`), stored in `status_override_*` apart from the automatic one; `DELETE` = Reset to automatic. Shown
-  with a pin (who / when / why). Blocked and Canceled are manual only; an open Blocker no longer forces Blocked.
-- **Cards**: row 2 = On Track · Need attention (At Risk + Blocked + added statuses flagged Need attention) · Canceled ·
+  with a pin (who / when / why). Blocked and Cancelled are manual only; an open Blocker no longer forces Blocked.
+- **Cards**: row 2 = On Track · Need attention (At Risk + Blocked + added statuses flagged Need attention) · Cancelled ·
   Launches in next N days; notes "Status not set" and "Start date not set". On Track + Need attention + Launched +
-  Canceled + Not set (+ other manual statuses) = Total. Canceled products stay in Total only.
+  Cancelled + Not set (+ other manual statuses) = Total. Cancelled products stay in Total only.
 - **Launch heatmap** (replaces Launches by year): years × months (or quarters), launched by actual date, planned by target
-  date (canceled left out), All / Launched / Planned, overdue corner, current month outlined, totals, click = product list.
+  date (cancelled left out), All / Launched / Planned, overdue corner, current month outlined, totals, click = product list.
 - **Admin lists** (Admin › Product Development Settings): stages (add before Launched, rename, reorder, deactivate with
   "move products to"), statuses (add manual ones, colour, Need attention flag; the four built-in ones stay), families,
   brands. Priority stays fixed. Project type is no longer shown or edited (column kept, ignored on import).
@@ -145,4 +145,22 @@ empty state.
   (`lib/visualHelp.ts`, ids `productDevelopment.*`).
 - The Gate overview (`/gates`, GET `/product-development/overview`, its KPI functions) is removed; the gate module opens
   on its Product Tree. The gate module's KPI targets (Admin) are still stored but no screen reads them any more.
+
+## 10. Cancelled, cancellation reasons, launch calendar (2026-12-06, migration 0085)
+
+- **Cancelled** (double L) everywhere: status code `CANCELLED`, label "Cancelled" (0085 renames the 0084 row in place, same
+  `value_id`). The Excel import still reads "Canceled" as Cancelled.
+- **Cancellation reasons**: admin list `cancel_reason` (Admin › Product Development Settings › Cancellation reasons: add,
+  rename, reorder, deactivate; "Other" built in). Setting a product to Cancelled (`PUT /tracker/products/:code/status`
+  `{ status: 'CANCELLED', cancelReasonId, cancelNote? }`) requires an active reason (a deactivated one only when the
+  product already has it); `pdt_product.cancel_reason_id` + `cancel_note`; any other status clears them. Shown in the
+  drawer, the Cancelled chip's tooltip, the product register (under the status), the drill table (column when it lists
+  cancelled products) and the exports.
+- **Excel import**: optional Products columns "Cancellation reason" / "Cancellation note". The reason is matched by name
+  (any case) or code; unknown or deactivated = "Other" with the text kept in the note, and a warning in the preview
+  (`warnings`, the import still goes through). Blank keeps the product's current reason, else "Other".
+- **Dashboard**: the launch roadmap is removed (`buildRoadmap`, its export sheet). Order: cards · Development Stage ·
+  (**Cancelled by reason** | Blockers & decisions) · Where we stand · **Launch calendar** (was "Launch heatmap"; All /
+  Launched / Planned toggles in the cells' colours, legend next to them). Cancelled by reason = `rules.ts
+  cancelledByReason`: the Cancelled card's products per reason, most first, empty reasons hidden, so Σ bars = the card.
 
