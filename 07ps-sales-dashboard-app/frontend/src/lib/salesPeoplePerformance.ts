@@ -154,16 +154,19 @@ export function statusMix(people: SalesPersonPerformance[], monthIndex: number |
   return { total, rows };
 }
 
-/** Per month, per status (that month's status): Σ actual ÷ Σ target of the people in it, plus the sums and headcount. */
+/** Per month, per status (that month's status): the headcount and names (best achievement first), plus Σ actual ÷ Σ
+ * target of the people in it. Everyone is in one tier a month; a month without a target leaves the person out, so the
+ * tiers' counts add up to `people` (the month's people with a target). */
 export function monthlyStatusPerformance(people: SalesPersonPerformance[]) {
   const months = people[0]?.months.map((m) => m.month) ?? [];
-  return months.map((month, i) => ({
-    month,
-    statuses: Object.fromEntries(STATUS_ORDER.map((status) => {
-      const inTier = people.filter((p) => p.months[i]?.status === status);
-      return [status, { ...peopleSummary(inTier.map((p) => p.months[i])), count: inTier.length }];
-    })) as Record<PeopleStatus, ReturnType<typeof peopleSummary>>,
-  }));
+  return months.map((month, i) => {
+    const statuses = Object.fromEntries(STATUS_ORDER.map((status) => {
+      const inTier = people.filter((p) => p.months[i]?.status === status)
+        .sort((a, b) => (b.months[i].achievement ?? 0) - (a.months[i].achievement ?? 0) || a.name.localeCompare(b.name));
+      return [status, { ...peopleSummary(inTier.map((p) => p.months[i])), count: inTier.length, names: inTier.map((p) => p.name) }];
+    })) as Record<PeopleStatus, ReturnType<typeof peopleSummary> & { names: string[] }>;
+    return { month, people: STATUS_ORDER.reduce((sum, s) => sum + statuses[s].count, 0), statuses };
+  });
 }
 
 /** Pie drill-down levels, top to bottom. Group = the holding group; it is only shown when there is more than one. */

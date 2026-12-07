@@ -85,6 +85,14 @@ describe('status mix and monthly performance', () => {
     expect(feb.statuses.need_attention).toMatchObject({ count: 1, achievement: 0.6 });
     expect(feb.statuses.critical).toMatchObject({ count: 0, achievement: null });
   });
+  it('monthly headcount per tier: names best first, each person in one tier, no-target months left out', () => {
+    const [jan, feb] = monthlyStatusPerformance(team);
+    expect(jan.people).toBe(3);
+    expect(feb.people).toBe(2); // B had no target in Feb
+    expect(feb.statuses.on_target.names).toEqual(['C']);
+    expect(jan.statuses.critical.names).toEqual(['B']);
+    for (const m of [jan, feb]) expect(STATUS_ORDER.reduce((sum, s) => sum + m.statuses[s].count, 0)).toBe(m.people);
+  });
 });
 
 describe('contribution drill-down', () => {

@@ -243,11 +243,15 @@ describe('Salesforce Performance: status cards, charts and table', () => {
     expect(screen.getByRole('note').textContent).toBe('Omar was top performer in Feb 2026');
     expect(screen.getByRole('region', { name: 'Tier mix' }).textContent).toContain('monthly tier');
   });
-  it('MoM performance: achievement per status per month; the legend toggles a line', async () => {
+  it('MoM by tier: people per tier per month (adding up to the headcount); the legend toggles a line', async () => {
     render(<Page />);
     await screen.findByTestId('mom');
     expect(charts.lines).toHaveLength(2);
-    expect(charts.lines[0]).toMatchObject({ top_performer: 270 / 200, on_target: null });
+    expect(charts.lines[0]).toMatchObject({ top_performer: 2, critical: 5, on_target: 0, people: 7 });
+    expect((charts.lines[0] as { statuses: { top_performer: { names: string[]; achievement: number } } }).statuses.top_performer)
+      .toMatchObject({ names: ['Omar', 'Sara'], achievement: 270 / 200 });
+    expect(screen.getByTestId('mom-caption').textContent)
+      .toBe("People per tier each month · 7 people · people with no target that month aren't counted");
     const toggle = within(screen.getByRole('group', { name: 'Show tiers' })).getByRole('button', { name: 'Critical' });
     expect(screen.getByTestId('line-critical')).toBeTruthy();
     fireEvent.click(toggle);
@@ -537,6 +541,19 @@ describe('Salesforce Performance: a leader picked in the Salesperson filter (202
     // Amal + Hadi + Basma: no vacant seat, no Ziad (left in 2025), nobody from team B
     expect(total()).toBe('Total sales people: 3');
     expect(rowNames()).toEqual(['Amal Manager · 2 teams', '↳Amal Personal', 'Basma', 'Hadi']);
+  });
+
+  it('MoM by tier: the leader is one person (in their scope tier, with their own figures); months add up to the scope', async () => {
+    render(<Page />);
+    await ready();
+    expect(screen.getByTestId('mom-caption').textContent).toContain('Amal as Manager · 3 people');
+    for (const m of charts.lines as { people: number; statuses: Record<string, { count: number }> }[]) {
+      expect(m.people).toBe(3);
+      expect(Object.values(m.statuses).reduce((sum, s) => sum + s.count, 0)).toBe(3);
+    }
+    const jan = (charts.lines[0] as { statuses: { critical: { names: string[]; actual: number; target: number } } }).statuses.critical;
+    expect(jan.names).toEqual(['Hadi', 'Amal', 'Basma']);
+    expect(jan).toMatchObject({ actual: 40 + 45 + 20, target: 300 }); // Amal's own 40 of 100, not her scope's 105 of 400
   });
 
   it("the leader's totals are their scope, never the role row + its team added up", async () => {

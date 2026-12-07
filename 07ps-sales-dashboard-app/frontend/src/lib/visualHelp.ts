@@ -383,12 +383,15 @@ export const VISUAL_HELP = {
   },
   'promotion.salesPeople.momStatus': {
     help: {
-      definition: 'Month by month, the achievement of the people in each tier that month.',
-      formula: 'Achievement = Σ month actual ÷ Σ monthly target of the people in the tier',
-      notes: 'The tier uses that month\'s actual ÷ monthly target, so people move between lines from month to month. '
-        + 'The anchor month is partial (target prorated to the as-of date). Dashed line = 100%.',
+      definition: 'Month by month, how many people were in each tier that month.',
+      formula: 'People in a tier = count of the people whose month actual ÷ monthly target falls in the tier\'s range',
+      notes: 'Each month everyone in scope counts in exactly one tier, so the lines add up to that month\'s people; '
+        + 'people with no target that month are not counted. People move between lines from month to month. '
+        + 'A selected Director / Manager / Team Leader counts as one person, in the tier of their whole scope. '
+        + 'The anchor month is partial (target prorated to the as-of date).',
     },
-    interactions: ['Click a tier in the legend to hide or show its line', 'Hover a month for achievement, LYD and people', 'Export as PDF'],
+    interactions: ['Click a tier in the legend to hide or show its line',
+      'Hover a month for each tier\'s people and names, with its achievement and LYD actual of target', 'Export as PDF'],
   },
   'promotion.salesPeople.contributions': {
     help: {

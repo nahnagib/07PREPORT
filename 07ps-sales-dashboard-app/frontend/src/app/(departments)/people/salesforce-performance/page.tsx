@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, ChevronRight, FileDown, Search, Users } from 'lucide-react';
 import {
-  Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart, Pie, PieChart, ReferenceLine, ResponsiveContainer, Sector, Tooltip,
+  Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart, Pie, PieChart, ResponsiveContainer, Sector, Tooltip,
   XAxis, YAxis,
 } from 'recharts';
 import {
@@ -294,6 +294,26 @@ function ReconciliationTable({ data }: { data: PeopleReconciliation }) {
 
 type TooltipProps<T> = { active?: boolean; payload?: Array<{ payload?: T }> };
 
+const NO_TARGET_NOTE = "people with no target that month aren't counted";
+const MOM_NAMES = 5;
+
+/** "Top performer: 2 people (1068.13% · LYD 10.3M of LYD 961.4K)", then the names (first 5 + "+N more"). */
+function MomTierLine({ color, label, tier }: { color: string; label: string;
+  tier: { count: number; achievement: number | null; actual: number; target: number; names: string[] } }) {
+  const more = tier.names.length - MOM_NAMES;
+  return (
+    <div>
+      <strong style={{ color }}>●</strong> {label}: {headcount(tier.count)}{' '}
+      <span style={{ color: 'var(--ps-color-muted-text)' }}>
+        ({dash(formatPercent(tier.achievement))} · {compact(tier.actual)} of {compact(tier.target)})
+      </span>
+      <div style={{ paddingLeft: 14, color: 'var(--ps-color-muted-text)' }}>
+        {tier.names.slice(0, MOM_NAMES).join(', ')}{more > 0 ? ` +${more} more` : ''}
+      </div>
+    </div>
+  );
+}
+
 function TooltipBox({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div style={{ ...tooltipBoxStyle, padding: '8px 10px' }}>
@@ -445,12 +465,13 @@ export default function SalesPeoplePerformancePage() {
   const mixNote = !selected ? null : selectedMixStatus == null || selectedMixStatus === 'no_target'
     ? `${selected.name} had no target in ${mixPeriodLabel}`
     : `${selected.name} was ${label(selectedMixStatus).toLowerCase()} ${mixIndex == null ? 'YTD' : `in ${mixPeriodLabel}`}`;
-  // MoM performance: per month, achievement of the people in each (monthly) status.
+  // MoM by tier (2026-12-07): per month, how many people were in each (monthly) tier; achievement and LYD are the
+  // tooltip's secondary info. A leader's role row is one person in its scope's tier, with its own figures (no double count).
   const momCohort = status && !selected ? searched : cohort;
   const momTiers = status && !selected ? definitions.filter((d) => d.key === status) : definitions;
   const momRows = monthlyStatusPerformance(selected ? momCohort : momCohort.map(counted)).map((m) => ({
-    month: m.month, label: monthLabel(m.month), statuses: m.statuses,
-    ...Object.fromEntries(STATUS_ORDER.map((s) => [s, m.statuses[s].achievement])),
+    month: m.month, label: monthLabel(m.month), people: m.people, statuses: m.statuses,
+    ...Object.fromEntries(STATUS_ORDER.map((s) => [s, m.statuses[s].count])),
   }));
   // a leader's whole scope (no tier / search narrowing): their role row IS the scope, vacant seats included
   const leaderRow = role && !status && !search.trim() ? people.find((p) => p.key === role.key) : undefined;
@@ -582,11 +603,12 @@ export default function SalesPeoplePerformancePage() {
   const exportMix = () => exportPdf('mix', 'Tier mix', ['Tier', 'People', 'Team share', 'Benchmark', 'Gap'],
     mixRows.map((r) => [r.label, String(r.count), peoplePercent.format(r.share), r.benchmarkLabel, r.gap]),
     [`Period: ${mixPeriodLabel}`, `Team size: ${headcount(mix.total)}`], mixNote ? [mixNote] : []);
-  const exportMom = () => exportPdf('mom', 'MoM performance by tier', ['Month', ...momTiers.map((d) => d.label)],
+  const exportMom = () => exportPdf('mom', 'MoM performance by tier', ['Month', ...momTiers.map((d) => d.label), 'People'],
     momRows.map((m) => [m.label, ...momTiers.map((d) => {
       const s = m.statuses[d.key];
-      return s.count ? `${pct(s.achievement)} (${s.count})` : '—';
-    })]));
+      return s.count ? `${s.count} (${pct(s.achievement)})` : '0';
+    }), String(momTiers.reduce((sum, d) => sum + m.statuses[d.key].count, 0))]),
+    ['People per tier each month (achievement in brackets)', NO_TARGET_NOTE]);
   const exportPie = () => exportPdf('pie', 'Person contribution',
     [contributions.level ? CONTRIBUTION_LEVEL_LABEL[contributions.level] : 'Level', 'Share', 'Actual', 'Target', 'Achievement', 'People'],
     pieSlices.map((s) => [s.label, pct(s.share), formatCurrency(s.actual), formatCurrency(s.target), pct(s.achievement), String(s.people)]),
@@ -763,7 +785,9 @@ export default function SalesPeoplePerformancePage() {
 
                 <ChartPanel title="MoM performance by tier" {...vh('promotion.salesPeople.momStatus')}
                   headerActions={<ExportPdfButton onClick={exportMom} downloading={downloading === 'mom'} disabled={!momRows.length} />}>
-                  <p className={styles.caption}>Achievement of each month&apos;s tier group · {status && !selected ? `${label(status)} only` : cohortCaption}</p>
+                  <p className={styles.caption} data-testid="mom-caption">
+                    People per tier each month · {status && !selected ? `${label(status)} only` : cohortCaption} · {NO_TARGET_NOTE}
+                  </p>
                   <div role="group" aria-label="Show tiers" className={styles.legend}>
                     {momTiers.map((d) => (
                       <button key={d.key} type="button" aria-pressed={!hiddenLines.has(d.key)} onClick={() => toggleLine(d.key)}
@@ -773,24 +797,18 @@ export default function SalesPeoplePerformancePage() {
                     ))}
                   </div>
                   <ResponsiveContainer width="100%" height={268}>
-                    <LineChart data={momRows} margin={{ top: 8, right: 12, left: -8, bottom: 0 }}>
+                    <LineChart data={momRows} margin={{ top: 8, right: 12, left: 4, bottom: 0 }}>
                       <CartesianGrid stroke="var(--ps-color-border)" vertical={false} />
                       <XAxis dataKey="label" tick={axisTick} />
-                      <YAxis tick={axisTick} tickFormatter={(v: number) => `${Math.round(v * 100)}%`} />
-                      <ReferenceLine y={1} stroke="var(--ps-color-muted-text)" strokeDasharray="4 4" />
+                      <YAxis tick={axisTick} allowDecimals={false} domain={[0, 'auto']} width={36}
+                        label={{ value: 'People', angle: -90, position: 'insideLeft', fill: 'var(--ps-color-muted-text)', fontSize: 11 }} />
                       <Tooltip {...chartTooltipProps} content={({ active, payload }: TooltipProps<(typeof momRows)[number]>) => {
                         const m = active ? payload?.[0]?.payload : undefined;
                         return m ? (
-                          <TooltipBox title={m.label}>
-                            {momTiers.filter((d) => !hiddenLines.has(d.key) && m.statuses[d.key].count).map((d) => {
-                              const s = m.statuses[d.key];
-                              return (
-                                <div key={d.key}>
-                                  <strong style={{ color: STATUS_COLOR[d.key] }}>●</strong> {d.label}: {pct(s.achievement)}
-                                  {' '}· {compact(s.actual)} of {compact(s.target)} · {headcount(s.count)}
-                                </div>
-                              );
-                            })}
+                          <TooltipBox title={`${m.label} · ${headcount(momTiers.reduce((sum, d) => sum + m.statuses[d.key].count, 0))}`}>
+                            {momTiers.filter((d) => !hiddenLines.has(d.key) && m.statuses[d.key].count).map((d) => (
+                              <MomTierLine key={d.key} color={STATUS_COLOR[d.key]} label={d.label} tier={m.statuses[d.key]} />
+                            ))}
                           </TooltipBox>
                         ) : null;
                       }} />
